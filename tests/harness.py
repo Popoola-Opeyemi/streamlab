@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sys
 import subprocess
 import tempfile
 import threading
@@ -17,7 +18,7 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "test-results" / "fixtures"
+FIXTURES = Path(os.environ.get("FIXTURES_DIR", ROOT / "tests/fixtures")).resolve()
 SERVER = Path(os.environ.get("STREAMLAB_TEST_BIN", ROOT / "target/release/streamlab-server")).resolve()
 HTTP_TIMEOUT = 20
 FRAME_BYTES = 32 * 18 * 3
@@ -69,11 +70,15 @@ def processes():
     # Snapshot both platforms using the same ps fields. Ignore zombie rows for
     # CPU and RSS, but keep them in cleanup checks so leaked zombies fail too.
     output = subprocess.check_output(
-        ["ps", "-axww", "-o", "pid=,ppid=,pgid=,pcpu=,rss=,stat=,command="], text=True
+        ["ps", "-axww", "-o", "pid=,ppid=,pgid=,pcpu=,rss=,stat=,command="], text=True,
+        env=dict(os.environ, LC_ALL="C"), errors="replace",
     )
     rows = {}
     for line in output.splitlines():
-        pid, parent, group, cpu, rss, state, command = line.split(None, 6)
+        fields = line.split(None, 6)
+        if len(fields) < 7:
+            continue
+        pid, parent, group, cpu, rss, state, command = fields
         rows[int(pid)] = {
             "ppid": int(parent), "pgid": int(group), "cpu": float(cpu),
             "rss_kib": int(rss), "state": state, "command": command,
@@ -89,7 +94,6 @@ class Server:
         self.import_dir = data / "import"
         self.import_dir.mkdir(exist_ok=True)
         http, self.rtsp, self.control, hls = reserve_ports(4)
-        self.base = f"http://127.0.0.1:{http}"
         self.control_base = f"http://127.0.0.1:{self.control}"
         self.env = {
             **os.environ, "STREAMLAB_HTTP_HOST": "127.0.0.1", "STREAMLAB_RTSP_HOST": "127.0.0.1",
@@ -99,6 +103,7 @@ class Server:
             "STREAMLAB_CONVERSION_JOBS": "1", "RUST_LOG": os.environ.get("RUST_LOG", "info"),
             **overrides,
         }
+        self.base = "http://127.0.0.1:" + self.env["STREAMLAB_HTTP_PORT"]
         self.log = data.parent / f"server-{http}.log"
         self.proc = None
         self.last_cleanup = None
@@ -127,10 +132,14 @@ class Server:
     def group(self):
         if not self.proc:
             return {}
-        return {
-            pid: row for pid, row in processes().items()
-            if row["pgid"] == self.proc.pid
-        }
+        rows = processes()
+        ids = {self.proc.pid}
+        while True:
+            children = {pid for pid, row in rows.items()
+                        if row["pgid"] == self.proc.pid or row["ppid"] in ids}
+            if children <= ids:
+                return {pid: rows[pid] for pid in ids if pid in rows}
+            ids.update(children)
 
     def child_pids(self, name):
         return {pid for pid, row in self.group().items() if row["name"] == name}
@@ -142,7 +151,7 @@ class Server:
         descendants = set(self.group()) - {self.proc.pid}
         try:
             if self.proc.poll() is None:
-                self.proc.terminate()
+                self.proc.send_signal(signal.SIGINT)
                 self.proc.wait(timeout=15)
 
             def reaped():
@@ -213,7 +222,7 @@ def running_server(data, **kwargs):
         yield server
     except BaseException:
         if server.log.exists():
-            print(server.log_tail(), flush=True)
+            print(server.log_tail(), file=sys.stderr, flush=True)
         raise
     finally:
         server.close()
@@ -301,5 +310,5 @@ def preflight():
     for name in ("ffmpeg", "ffprobe", "mediamtx"):
         if not shutil.which(tool(name)):
             raise SystemExit(f"Missing {name}; set STREAMLAB_{name.upper()} or update PATH")
-    if not (FIXTURES / "camera-10.mp4").is_file():
+    if not (FIXTURES / "cam-10.mp4").is_file():
         raise SystemExit("Fixtures are missing. Run make fixtures first.")

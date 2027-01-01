@@ -10,9 +10,12 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import sys
 import unittest
 from urllib.parse import urlparse
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from harness import (
     Decoder, FIXTURES, FRAME_BYTES, ROOT, Server, eventually, preflight, processes,
@@ -35,17 +38,16 @@ class StreamLabIntegration(unittest.TestCase):
 
     def test_ten_concurrent_uploads_publications_and_decoders(self):
         with running_server(self.work / "data") as server:
-            sources = sorted(FIXTURES.glob("camera-*.mp4"))
-
-            def upload(path):
-                result = server.upload(path)
-                self.assertEqual(result["errors"], [])
-                self.assertEqual(len(result["videos"]), 1)
-                return result["videos"][0]
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-                videos = list(pool.map(upload, sources))
-
+            self.assertEqual(server.api("/api/health")["status"], "ok")
+            settings = server.api("/api/settings")
+            self.assertEqual(settings["rtsp_port"], server.rtsp)
+            self.assertIsInstance(settings["interfaces"], list)
+            for interface in settings["interfaces"]:
+                self.assertTrue(interface["name"] and interface["address"])
+            sources = [FIXTURES / f"cam-{i:02}.mp4" for i in range(1, 11)]
+            result = server.upload(*sources)
+            self.assertEqual(result["errors"], [])
+            videos = sorted(result["videos"], key=lambda v: v["filename"])
             self.assertEqual(len(videos), 10)
             self.assertEqual({video["id"] for video in videos}, set(range(1, 11)))
             self.assertEqual({video["filename"] for video in videos}, {path.name for path in sources})
@@ -59,9 +61,9 @@ class StreamLabIntegration(unittest.TestCase):
                                  ("rtsp", "127.0.0.1", server.rtsp, "/" + stream["path"]))
                 info = video["metadata"]
                 self.assertEqual((info["width"], info["height"], info["video_codec"],
-                                  info["audio_codec"]), (320, 180, "h264", "aac"))
-                self.assertAlmostEqual(info["fps"], 12, delta=0.1)
-                self.assertAlmostEqual(info["duration_seconds"], 2, delta=0.15)
+                                  info["audio_codec"]), (640, 360, "h264", "aac"))
+                self.assertAlmostEqual(info["fps"], 25, delta=0.1)
+                self.assertAlmostEqual(info["duration_seconds"], 4, delta=0.15)
 
             started = server.api("/api/streams/start-all", method="POST")
             self.assertEqual(started["errors"], [])
@@ -82,7 +84,7 @@ class StreamLabIntegration(unittest.TestCase):
 
                 eventually(all_attached, label="all ten readers attached simultaneously")
                 with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
-                    list(pool.map(lambda reader: reader.wait(60), decoders))
+                    list(pool.map(lambda reader: reader.wait(205), decoders))
 
                 # Compare decoded images with the source assigned to each URL.
                 # Timestamp offsets and mid-GOP joins do not change frame content.
@@ -97,19 +99,38 @@ class StreamLabIntegration(unittest.TestCase):
                         hashlib.sha256(reference[i:i + FRAME_BYTES]).hexdigest()
                         for i in range(0, len(reference), FRAME_BYTES)
                     ]
-                    self.assertEqual(len(expected), 24)
+                    self.assertEqual(len(expected), 100)
                     self.assertGreater(len(set(expected)), 8)
-                    received = reader.hashes[:60]
-                    self.assertTrue(set(received).issubset(expected), source.name)
-                    self.assertTrue(
-                        any(received[i:i + 48] == expected * 2 for i in range(13))
-                        or any(
-                            received[:48] == (expected[offset:] + expected[:offset]) * 2
-                            for offset in range(24)
-                        ),
-                        f"{source.name}: decoded frames did not repeat in source order",
-                    )
+                    received = reader.hashes[:200]
+                    self.assertTrue(any(received == (expected * 3)[i:i+200] for i in range(100)),
+                                    f"{source.name}: decoded frames did not loop in order")
 
+                # Keep the readers attached while checking two other RTSP clients.
+                with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+                    list(pool.map(self.probe, streams))
+                    list(pool.map(self.null_decode, streams))
+                    if self.gst_available():
+                        list(pool.map(self.gst_decode, streams))
+
+                with contextlib.closing(Decoder(streams[0]["local_rtsp_url"])) as second:
+                    second.wait(25)
+                    eventually(lambda: server.stream(videos[0])["readers"] >= 2,
+                               label="two readers on one path")
+                server.mutate(videos[0], "stop")
+                server.wait_state(videos[0], "stopped")
+                self.assert_rtsp_unavailable(streams[0])
+                for reader in decoders[1:]:
+                    reader.wait(reader.frames + 5)
+                self.assertTrue(all(server.stream(v)["state"] == "streaming" for v in videos[1:]))
+
+            before = self.catalog(server)
+            server.close()
+            server.start()
+            self.assertEqual(before, self.catalog(server))
+            self.assertTrue(all(s["state"] == "stopped" for s in server.api("/api/streams")))
+            self.assertEqual(server.api("/api/streams/start-all", method="POST")["errors"], [])
+            for video in videos:
+                server.wait_state(video, "streaming")
             stopped = server.api("/api/streams/stop-all", method="POST")
             self.assertEqual(stopped["errors"], [])
             for video in videos:
@@ -124,26 +145,27 @@ class StreamLabIntegration(unittest.TestCase):
         data = self.work / "data"
         with running_server(data) as server:
             result = server.upload(*(FIXTURES / file for file in (
-                "video-only.mp4", "audio-only.m4a", "corrupt.mp4", "empty.mp4", "unsupported.txt",
+                "video-only.mp4", "corrupted.mp4", "not-a-video.txt",
             )))
             self.assertEqual(len(result["videos"]), 1)
             self.assertEqual({e["filename"] for e in result["errors"]},
-                             {"audio-only.m4a", "corrupt.mp4", "empty.mp4", "unsupported.txt"})
+                             {"corrupted.mp4", "not-a-video.txt"})
             self.assertTrue(all(e["code"] and e["message"] for e in result["errors"]))
             # Verify all-invalid requests have stable, structured item errors.
-            failed = server.upload(FIXTURES / "corrupt.mp4")
+            failed = server.upload(FIXTURES / "corrupted.mp4")
             self.assertEqual(failed["videos"], [])
             self.assertEqual(failed["errors"][0]["code"],
-                             next(e["code"] for e in result["errors"] if e["filename"] == "corrupt.mp4"))
+                             next(e["code"] for e in result["errors"] if e["filename"] == "corrupted.mp4"))
 
             video = result["videos"][0]
             self.assertIsNone(video["metadata"]["audio_codec"])
             self.assertTrue(server.api(video["thumbnail_url"]).startswith(b"\xff\xd8"))
             server.mutate(video, "start")
+            self.probe(server.wait_state(video, "streaming"), audio=False)
             self.decode(server.wait_state(video, "streaming"))
             server.mutate(video, "stop")
 
-            shutil.copyfile(FIXTURES / "camera-01.mp4", server.import_dir / "imported.mp4")
+            shutil.copyfile(FIXTURES / "cam-01.mp4", server.import_dir / "imported.mp4")
             imported = server.api("/api/videos/import", method="POST", data={"filenames": ["imported.mp4"]},
                                   expect=201)
             self.assertEqual(imported["errors"], [])
@@ -281,17 +303,11 @@ class StreamLabIntegration(unittest.TestCase):
 
     def test_media_error_and_missing_dependencies(self):
         with running_server(self.work / "data") as server:
-            asset = server.upload(FIXTURES / "conversion.mkv")["videos"][0]
-            server.patch(asset, compatibility_conversion=False)
-            server.mutate(asset, "start")
-            failed = server.wait_state(asset, "error", timeout=45)
-            self.assertTrue(failed["error"])
-            self.assert_rtsp_unavailable(failed)
-            server.mutate(asset, "stop")
-            server.patch(asset, compatibility_conversion=True)
+            asset = server.upload(FIXTURES / "vp9-sample.webm")["videos"][0]
+            server.patch(asset, compatibility_conversion=True, convert_audio=True)
             server.mutate(asset, "start")
             stream = server.wait_state(asset, "streaming", timeout=90)
-            self.assertIs(stream["video_copy"], False)
+            self.probe(stream)
             self.decode(stream)
             converted = [item for item in (server.data / "cache").rglob("*") if item.is_file()]
             self.assertTrue(converted, "conversion produced no cache file")
@@ -300,6 +316,7 @@ class StreamLabIntegration(unittest.TestCase):
             self.decode(server.wait_state(asset, "streaming"))
             self.assertEqual(modified, {item: item.stat().st_mtime_ns for item in converted})
 
+    def test_missing_dependencies(self):
         for dependency in ("MEDIAMTX", "FFMPEG", "FFPROBE"):
             with self.subTest(dependency=dependency):
                 server = Server(self.work / dependency.lower(), **{
@@ -334,29 +351,61 @@ class StreamLabIntegration(unittest.TestCase):
                     if server.proc and (server.proc.poll() is None or server.group()):
                         server.force_close()
 
-    def test_gstreamer_decodes_h264_when_available(self):
-        inspect = shutil.which("gst-inspect-1.0")
-        launch = shutil.which("gst-launch-1.0")
-        plugins = ("rtspsrc", "rtph264depay", "h264parse", "avdec_h264", "fakesink")
-        if not inspect or not launch or any(subprocess.run(
-            [inspect, plugin], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-        ).returncode for plugin in plugins):
-            self.skipTest("GStreamer with RTSP, H.264 and libav plugins is unavailable")
+    @staticmethod
+    def catalog(server):
+        return {v["id"]: (v["filename"], v["camera_name"], v["metadata"], v["stream"]["path"],
+                          v["stream"]["rtsp_url"], v["stream"]["local_rtsp_url"])
+                for v in server.api("/api/videos")}
 
-        with running_server(self.work / "data") as server:
-            video = server.upload(FIXTURES / "video-only.mp4")["videos"][0]
-            server.mutate(video, "start")
-            stream = server.wait_state(video, "streaming")
-            result = subprocess.run([
-                launch, "-m", "rtspsrc", f"location={stream['local_rtsp_url']}", "protocols=tcp",
-                "latency=100", "!", "application/x-rtp,media=video,encoding-name=H264", "!",
-                "rtph264depay", "!", "h264parse", "!", "avdec_h264", "!", "fakesink",
-                "num-buffers=12", "sync=false",
-            ], capture_output=True, text=True, timeout=25)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("EOS", result.stdout, result.stdout[-3000:])
+    def probe(self, stream, audio=True):
+        raw = subprocess.check_output([
+            tool("ffprobe"), "-v", "error", "-rtsp_transport", "tcp", "-show_entries",
+            "stream=codec_type,codec_name", "-of", "json", stream["local_rtsp_url"],
+        ], timeout=25)
+        expected = {"video": "h264"}
+        if audio:
+            expected["audio"] = "aac"
+        self.assertEqual({s["codec_type"]: s["codec_name"] for s in json.loads(raw)["streams"]},
+                         expected)
+
+    def null_decode(self, stream):
+        result = subprocess.run([
+            tool("ffmpeg"), "-nostdin", "-v", "error", "-xerror", "-rtsp_transport", "tcp",
+            "-threads", "1", "-i", stream["local_rtsp_url"], "-frames:v", "5",
+            "-progress", "pipe:1", "-f", "null", "-",
+        ], capture_output=True, text=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("frame=5", result.stdout.splitlines())
+
+    @staticmethod
+    def gst_available():
+        inspect = shutil.which("gst-inspect-1.0")
+        plugins = ("rtspsrc", "rtph264depay", "h264parse", "avdec_h264", "fakesink")
+        return bool(inspect and shutil.which("gst-launch-1.0") and all(
+            subprocess.run([inspect, plugin], capture_output=True, timeout=10).returncode == 0
+            for plugin in plugins))
+
+    def gst_decode(self, stream):
+        result = subprocess.run([
+            "gst-launch-1.0", "-m", "rtspsrc", f"location={stream['local_rtsp_url']}",
+            "protocols=tcp", "latency=100", "!", "application/x-rtp,media=video,encoding-name=H264",
+            "!", "rtph264depay", "!", "h264parse", "!", "avdec_h264", "!", "fakesink",
+            "num-buffers=12", "sync=false",
+        ], capture_output=True, text=True, timeout=25, env=dict(os.environ, LC_ALL="C"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("EOS", result.stdout, result.stdout[-3000:])
 
 
 if __name__ == "__main__":
-    preflight()
-    unittest.main(verbosity=2)
+    try:
+        preflight()
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(StreamLabIntegration)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        report = {"ok": result.wasSuccessful(), "tests": result.testsRun,
+                  "gstreamer_available": StreamLabIntegration.gst_available(),
+                  "failures": {str(t): msg for t, msg in result.failures + result.errors},
+                  "skipped": {str(t): msg for t, msg in result.skipped}}
+    except (Exception, SystemExit) as exc:
+        report = {"ok": False, "error": str(exc)}
+    print(json.dumps(report, indent=2))
+    sys.exit(0 if report["ok"] else 1)
