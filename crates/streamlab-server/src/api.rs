@@ -50,8 +50,9 @@ pub(crate) async fn health(State(state): State<App>) -> Json<Health> {
 pub(crate) async fn videos(State(state): State<App>) -> ApiResult<Json<Vec<Video>>> {
     let records = state.store.list().await?;
     let host = state.advertised_host().await?;
-    let videos = futures_stream::iter(&records)
-        .map(|record| state.video(record, host))
+    let state_ref = &state;
+    let videos = futures_stream::iter(records)
+        .map(|record| async move { state_ref.video(&record, host).await })
         .buffered(8)
         .try_collect()
         .await?;
@@ -171,8 +172,8 @@ pub(crate) async fn thumbnail(
 async fn snapshot(state: &AppState) -> ApiResult<Vec<Stream>> {
     let records = state.store.list().await?;
     let host = state.advertised_host().await?;
-    Ok(futures_stream::iter(&records)
-        .map(|record| state.stream(record, host))
+    Ok(futures_stream::iter(records)
+        .map(|record| async move { state.stream(&record, host).await })
         .buffered(8)
         .collect()
         .await)

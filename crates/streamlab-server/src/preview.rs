@@ -63,7 +63,7 @@ pub(crate) async fn get(
             "The HLS preview is not ready",
         ));
     }
-    if status == StatusCode::REQUESTED_RANGE_NOT_SATISFIABLE {
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
         let mut response = ApiError::new(
             status,
             "invalid_preview_range",
