@@ -64,6 +64,23 @@ impl Process {
         Ok(())
     }
 
+    pub(crate) async fn terminate(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(id) = self.child.id() {
+            use nix::{
+                sys::signal::{kill, Signal},
+                unistd::Pid,
+            };
+
+            let _ = kill(Pid::from_raw(id as i32), Signal::SIGINT);
+            if let Ok(exit) = time::timeout(Duration::from_secs(3), self.wait()).await {
+                exit?;
+                return Ok(());
+            }
+        }
+        self.stop().await
+    }
+
     pub(crate) fn diagnostic(&self) -> String {
         let mut log = self.log.lock().unwrap();
         String::from_utf8_lossy(log.make_contiguous())

@@ -18,4 +18,4 @@ sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-nix = { version = "0.30", features = ["fs"] }
+nix = { version = "0.30", features = ["fs", "signal"] }

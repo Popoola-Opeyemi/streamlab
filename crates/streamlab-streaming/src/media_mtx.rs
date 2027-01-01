@@ -25,7 +25,8 @@ pub(crate) struct PathStatus {
     #[serde(default)]
     pub ready: Option<bool>,
     #[serde(default)]
-    pub online: bool,
+    online: bool,
+    available: Option<bool>,
     #[serde(default)]
     readers: Option<Vec<serde::de::IgnoredAny>>,
     #[serde(default)]
@@ -36,7 +37,8 @@ pub(crate) struct PathStatus {
 
 impl PathStatus {
     pub fn streaming(&self) -> bool {
-        self.ready.unwrap_or(self.online)
+        self.ready
+            .unwrap_or(self.online && self.available.unwrap_or(true))
     }
 
     pub fn readers(&self) -> u32 {
@@ -97,7 +99,7 @@ impl Control {
         #[cfg(unix)]
         fs::write(
             dir.join("demand.sh"),
-            b"exec 3>\"$1\"\nprintf x >&3\nexec sleep 2147483647\n",
+            b"exec 3>\"$1\"\nwhile printf x >&3; do sleep 1; done\n",
         )
         .await?;
 
@@ -146,7 +148,7 @@ impl Control {
             ))
         });
         if let Err(error) = ready {
-            child.stop().await.context("could not reap MediaMTX")?;
+            child.terminate().await.context("could not reap MediaMTX")?;
             return Err(error);
         }
         Ok((api, child, publish))

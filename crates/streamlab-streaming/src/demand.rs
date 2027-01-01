@@ -18,7 +18,7 @@ mod platform {
     impl Demand {
         pub(crate) fn open(dir: &Path, generation: u64) -> Result<Self> {
             let path = dir.join(format!("demand-{generation}"));
-            mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR)
+            mkfifo(path.as_path(), Mode::S_IRUSR | Mode::S_IWUSR)
                 .context("could not create the MediaMTX demand pipe")?;
             match OpenOptions::new()
                 .read(true)
@@ -44,10 +44,15 @@ mod platform {
 
         pub(crate) fn requested(&mut self) -> Result<bool> {
             let mut event = [0; 64];
-            match self.pipe.read(&mut event) {
-                Ok(count) => Ok(count != 0),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(true),
-                Err(error) => Err(error).context("could not read MediaMTX demand state"),
+            loop {
+                match self.pipe.read(&mut event) {
+                    Ok(0) => return Ok(false),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                    Err(error) => {
+                        return Err(error).context("could not read MediaMTX demand state")
+                    }
+                }
             }
         }
     }
@@ -55,6 +60,30 @@ mod platform {
     impl Drop for Demand {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.path);
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::io::Write;
+
+        #[test]
+        fn demand_tracks_lifetime_of_the_hook_writer() {
+            let runtime = tempfile::tempdir().unwrap();
+            let mut demand = Demand::open(runtime.path(), 7).unwrap();
+            assert!(!demand.requested().unwrap());
+
+            let mut writer = OpenOptions::new().write(true).open(&demand.path).unwrap();
+            writer.write_all(b"x").unwrap();
+            assert!(demand.requested().unwrap());
+            assert!(demand.requested().unwrap());
+
+            writer.write_all(b"x").unwrap();
+            drop(writer);
+            assert!(!demand.requested().unwrap());
+            let path = demand.path.clone();
+            drop(demand);
+            assert!(!path.exists());
         }
     }
 }

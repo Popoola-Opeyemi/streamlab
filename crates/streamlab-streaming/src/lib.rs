@@ -1,4 +1,6 @@
+mod cache;
 mod demand;
+mod media;
 mod media_mtx;
 mod process;
 mod publisher;
@@ -18,7 +20,7 @@ use streamlab_core::{EngineConfig, RuntimeStatus, StreamSpec, StreamState, Strea
 use tempfile::TempDir;
 use tokio::{
     fs,
-    sync::{watch, Mutex},
+    sync::{watch, Mutex, Semaphore},
     task::JoinHandle,
 };
 
@@ -33,6 +35,8 @@ struct Settings {
     publish: SocketAddr,
     ffmpeg: PathBuf,
     runtime: PathBuf,
+    cache: PathBuf,
+    conversions: Semaphore,
 }
 
 struct Lifecycle {
@@ -50,6 +54,8 @@ struct Entry {
 
 impl Engine {
     pub async fn launch(config: EngineConfig) -> Result<Self> {
+        let cache = config.data_dir.join("cache");
+        fs::create_dir_all(&cache).await?;
         let runtime_root = config.data_dir.join("runtime");
         fs::create_dir_all(&runtime_root).await?;
         let runtime_root = fs::canonicalize(runtime_root).await?;
@@ -63,6 +69,10 @@ impl Engine {
                 publish,
                 ffmpeg: config.ffmpeg,
                 runtime: runtime.path().to_owned(),
+                cache,
+                conversions: Semaphore::new(
+                    config.conversion_jobs.clamp(1, Semaphore::MAX_PERMITS),
+                ),
             }),
             lifecycle: Mutex::new(Lifecycle {
                 paths: HashMap::new(),
@@ -78,14 +88,14 @@ impl Engine {
 #[async_trait]
 impl StreamingEngine for Engine {
     async fn healthy(&self) -> bool {
-        let mut lifecycle = self.lifecycle.lock().await;
-        if lifecycle.closed {
-            return false;
-        }
-        let alive = lifecycle
-            .media_mtx
-            .as_mut()
-            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        let alive = {
+            let mut lifecycle = self.lifecycle.lock().await;
+            !lifecycle.closed
+                && lifecycle
+                    .media_mtx
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+        };
         alive && self.settings.control.healthy().await
     }
 
@@ -166,7 +176,7 @@ impl StreamingEngine for Engine {
             }
         }
         if let Some(media) = lifecycle.media_mtx.as_mut() {
-            media.stop().await.context("could not reap MediaMTX")?;
+            media.terminate().await.context("could not reap MediaMTX")?;
             lifecycle.media_mtx = None;
         }
         lifecycle.paths.clear();
@@ -178,6 +188,18 @@ impl StreamingEngine for Engine {
             }
         }
         result
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Dropping Process kills MediaMTX. Abort detached supervisors so
+        // their kill_on_drop child handles are released as well.
+        for entry in self.lifecycle.get_mut().paths.values() {
+            if let Some(task) = &entry.task {
+                task.abort();
+            }
+        }
     }
 }
 
@@ -204,4 +226,25 @@ fn validate_path(path: &str) -> Result<()> {
         bail!("invalid assigned camera path: {path}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_path;
+
+    #[test]
+    fn accepts_backend_camera_paths() {
+        for path in ["camera-01", "camera-10", "camera-10000"] {
+            assert!(validate_path(path).is_ok());
+        }
+        for path in [
+            "camera-1",
+            "camera-00/preview",
+            "camera-01?query",
+            "../camera-01",
+            "camera-０１",
+        ] {
+            assert!(validate_path(path).is_err());
+        }
+    }
 }
