@@ -1,0 +1,9 @@
+/target/
+/data/
+/frontend/dist/
+/frontend/node_modules/
+/node_modules/
+/test-results/
+/playwright-report/
+.DS_Store
+*.log
