@@ -11,7 +11,12 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{demand::Demand, media::Media, process::Process, Settings};
+use crate::{
+    demand::Demand,
+    media::Media,
+    process::{Process, ReapError},
+    Settings,
+};
 
 const POLL: Duration = Duration::from_millis(350);
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
@@ -43,6 +48,12 @@ pub(crate) async fn run(
             status.error = Some(format!("{error:#}"));
             status.readers = 0;
         });
+        if let Err(error) = settings.control.delete(&spec.path).await {
+            tracing::warn!(path = %spec.path, %error, "could not disarm the failed publisher");
+        }
+        if error.is::<ReapError>() {
+            return Err(error);
+        }
     }
     cleanup
 }
@@ -57,6 +68,9 @@ async fn manage(
     let Some(media) = Media::prepare(settings, spec, cancelled).await? else {
         return Ok(());
     };
+    if cancelled.has_changed().unwrap_or(true) {
+        return Ok(());
+    }
     let mut demand = if spec.mode == PublishMode::OnDemand {
         Some(Demand::open(&settings.runtime, generation)?)
     } else {
@@ -105,6 +119,7 @@ async fn manage(
         match publication {
             Ok(End::Cancelled) => return Ok(()),
             Ok(End::Idle) => continue,
+            Err(error) if error.is::<ReapError>() => return Err(error),
             Err(error) => {
                 if stable {
                     failures = 0;
@@ -212,12 +227,12 @@ async fn publish(
     child
         .stop()
         .await
-        .context("could not reap FFmpeg publisher")?;
+        .map_err(|error| ReapError::new("FFmpeg publisher", error))?;
     child.collect_logs().await;
     completed.map_err(|error| with_log(error, &child))
 }
 
-pub(crate) fn with_log(error: anyhow::Error, child: &Process) -> anyhow::Error {
+fn with_log(error: anyhow::Error, child: &Process) -> anyhow::Error {
     let output = child.diagnostic();
     if output.is_empty() {
         error
