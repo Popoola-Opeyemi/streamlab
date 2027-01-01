@@ -5,3 +5,23 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+streamlab-core.workspace = true
+streamlab-streaming.workspace = true
+axum = { version = "0.8", features = ["multipart"] }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+tracing-subscriber = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+futures-util = "0.3"
+if-addrs = "0.13"
+tempfile = "3"
+libc = "0.2"
+
+[dev-dependencies]
+async-trait.workspace = true
+tower = { version = "0.5", features = ["util"] }
