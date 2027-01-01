@@ -1,50 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
-out=${1:-${FIXTURES_DIR:-"$(dirname "$0")/../tests/fixtures"}}
-mkdir -p "$out"
+
+output=${1:?Usage: generate-fixtures.sh OUTPUT_DIRECTORY}
 ffmpeg=${STREAMLAB_FFMPEG:-ffmpeg}
+mkdir -p "$output"
 
-# Seven-segment digits avoid a dependency on local fonts or libfreetype.
-digits=(abcdef bc abdeg abcdg bcfg acdfg acdefg abc abcdefg abcdfg)
-digit() {
-  local x=$1 seg
-  for seg in a b c d e f g; do
-    [[ ${digits[$2]} == *"$seg"* ]] || continue
-    case $seg in
-      a) box=$x:16:24:4 ;;
-      b) box=$((x+20)):16:4:24 ;;
-      c) box=$((x+20)):36:4:24 ;;
-      d) box=$x:56:24:4 ;;
-      e) box=$x:36:4:24 ;;
-      f) box=$x:16:4:24 ;;
-      g) box=$x:36:24:4 ;;
-    esac
-    filter+=",drawbox=$box:white:t=fill"
-  done
+# Fixed inputs, GOP size, timestamps and single-threaded encoding make each
+# source repeatable with the same FFmpeg build. The 24 frames loop every 2 s.
+encode() {
+    local destination=$1
+    shift
+    "$ffmpeg" -nostdin -hide_banner -loglevel error -y -filter_threads 1 \
+        "$@" -fflags +bitexact -map_metadata -1 "$destination"
 }
 
-generate() {
-  local n=$1 name=$2 codec=$3 audio=$4 filter box
-  filter="testsrc2=size=640x360:rate=25:duration=4,hue=h=$((n*31)),drawbox=8:8:72:60:black:t=fill"
-  digit 16 "$((n/10))"
-  digit 48 "$((n%10))"
-  local args=(-f lavfi -i "$filter")
-  if [[ $audio != none ]]; then
-    args+=(-f lavfi -i "sine=frequency=$((400+20*n)):sample_rate=48000:duration=4" -c:a "$audio")
-  fi
-  case $codec in
-    libx264) args+=(-preset veryfast -bf 0) ;;
-    libx265) args+=(-preset ultrafast -x265-params pools=none:frame-threads=1:log-level=error -tag:v hvc1) ;;
-    libvpx-vp9) args+=(-deadline realtime -cpu-used 6 -b:v 650k) ;;
-  esac
-  "$ffmpeg" -nostdin -hide_banner -loglevel error -y "${args[@]}" -c:v "$codec" \
-    -pix_fmt yuv420p -threads:v 1 -g 25 -fflags +bitexact "$out/$name"
-}
-for ((i=1;i<=10;i++)); do
-  generate "$i" "$(printf 'cam-%02d.mp4' "$i")" libx264 aac
+for index in {0..9}; do
+    printf -v name 'camera-%02d' "$((index + 1))"
+    frequency=$((440 + index * 55))
+    encode "$output/$name.mp4" -f lavfi -i 'testsrc2=size=320x180:rate=12:duration=2' \
+        -f lavfi -i "sine=frequency=$frequency:sample_rate=48000:duration=2" \
+        -vf "hue=h=$((index * 31))" -c:v libx264 -threads:v 1 -pix_fmt yuv420p \
+        -preset ultrafast -tune zerolatency -g 12 -sc_threshold 0 \
+        -c:a aac -flags:a +bitexact -movflags +faststart
 done
-generate 11 video-only.mp4 libx264 none
-generate 12 hevc-sample.mp4 libx265 aac
-generate 13 vp9-sample.webm libvpx-vp9 libopus
-printf '\000\000\000\030ftypisom' > "$out/corrupted.mp4"
-printf 'This is plain text.\n' > "$out/not-a-video.txt"
+
+encode "$output/video-only.mp4" -i "$output/camera-01.mp4" -c:v copy -an -movflags +faststart
+encode "$output/audio-only.m4a" -i "$output/camera-01.mp4" -c:a copy -vn
+encode "$output/conversion.mkv" -i "$output/video-only.mp4" -c:v ffv1 -threads:v 1
+printf 'StreamLab corrupt MP4 fixture\n' > "$output/corrupt.mp4"
+: > "$output/empty.mp4"
+printf 'StreamLab unsupported file fixture\n' > "$output/unsupported.txt"
