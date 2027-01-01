@@ -37,7 +37,7 @@ export interface Video {
 
 export type VideoPatch = Partial<
   Pick<Video, "camera_name" | "filename"> &
-  Pick<Stream, "mode" | "compatibility_conversion" | "convert_audio">
+    Pick<Stream, "mode" | "compatibility_conversion" | "convert_audio">
 >;
 
 export interface Health {
@@ -104,7 +104,7 @@ function upload(files: File[], onProgress: (progress: number | null) => void): P
     xhr.open("POST", "/api/videos");
     xhr.responseType = "json";
     xhr.upload.onprogress = (event) => {
-      onProgress(event.lengthComputable ? Math.round(event.loaded / event.total * 100) : null);
+      onProgress(event.lengthComputable ? Math.round((event.loaded / event.total) * 100) : null);
     };
     xhr.upload.onload = () => onProgress(100);
     xhr.onerror = () => reject(new Error("Could not reach StreamLab. Check the server and try again."));
@@ -120,9 +120,12 @@ function upload(files: File[], onProgress: (progress: number | null) => void): P
 
 export const api = {
   events: "/api/events",
-  importVideos: (filenames?: string[]) => request<UploadResult>("/videos/import", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filenames }),
-  }),
+  importVideos: (filenames?: string[]) =>
+    request<UploadResult>("/videos/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filenames }),
+    }),
   video: (id: number) => request<Video>(`/videos/${id}`),
   stream: (id: number) => request<Stream>(`/streams/${id}`),
   health: (signal?: AbortSignal) => request<Health>("/health", { signal }),
@@ -132,7 +135,8 @@ export const api = {
   saveSettings: (advertised_host: string) => request<Settings>("/settings", patch({ advertised_host })),
   editVideo: (id: number, changes: VideoPatch) => request<Video>(`/videos/${id}`, patch(changes)),
   deleteVideo: (id: number) => request<void>(`/videos/${id}`, { method: "DELETE" }),
-  lifecycle: (id: number, action: Lifecycle) => request<Stream>(`/streams/${id}/${action}`, { method: "POST" }),
+  lifecycle: (id: number, action: Lifecycle) =>
+    request<Stream>(`/streams/${id}/${action}`, { method: "POST" }),
   bulk: (action: "start" | "stop") => request<BulkResult>(`/streams/${action}-all`, { method: "POST" }),
   upload,
 };

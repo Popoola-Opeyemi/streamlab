@@ -2,13 +2,18 @@ import { Copy, Ellipsis, FileVideo2, Play, RotateCw, Square, Trash2, Video as Vi
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { canPreview, stateLabels } from "@/lib/cameras";
+import { Tip } from "@/components/ui/controls";
+import { stateLabels } from "@/lib/cameras";
 import type { Lifecycle, Video } from "@/lib/api";
 
-type CameraPanel = "details" | "preview" | "delete";
+type CameraPanel = "rename" | "details" | "preview" | "delete";
 
 interface CameraTableProps {
   cameras: Video[];
@@ -39,7 +44,7 @@ export function CameraTable({ cameras, busy, onLifecycle, onOpen, onCopy }: Came
           const transitioning = stream.state === "starting" || stream.state === "stopping";
           const inactive = stream.state === "stopped" || stream.state === "error";
           return (
-            <TableRow key={id}>
+            <TableRow key={id} data-testid={`video-row-${id}`}>
               <TableCell className="py-3 pl-4">
                 <div className="flex items-center gap-3">
                   <div className="relative flex size-11 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted text-muted-foreground">
@@ -51,34 +56,71 @@ export function CameraTable({ cameras, busy, onLifecycle, onOpen, onCopy }: Came
                         alt=""
                         loading="lazy"
                         key={thumbnail_url}
-                        onError={(event) => { event.currentTarget.hidden = true; }}
+                        onError={(event) => {
+                          event.currentTarget.hidden = true;
+                        }}
                       />
                     )}
                   </div>
                   <div className="min-w-0">
-                    <button type="button" className="max-w-44 truncate text-left font-medium hover:underline" title={name} onClick={() => onOpen(id, "details")}>
+                    <button
+                      type="button"
+                      className="max-w-44 truncate text-left font-medium hover:underline"
+                      title={name}
+                      onClick={() => onOpen(id, "details")}
+                    >
                       {name}
                     </button>
-                    <p className="max-w-44 truncate text-xs text-muted-foreground" title={filename}>{filename}</p>
+                    <p className="max-w-44 truncate text-xs text-muted-foreground" title={filename}>
+                      {filename}
+                    </p>
                   </div>
                 </div>
               </TableCell>
-              <TableCell className="font-mono text-xs tabular-nums">{metadata.width} × {metadata.height}</TableCell>
-              <TableCell className="text-right font-mono text-xs tabular-nums">{Number(metadata.fps.toFixed(2))}</TableCell>
-              <TableCell className="font-mono text-xs">{metadata.video_codec}</TableCell>
+              <TableCell className="font-mono text-xs tabular-nums">
+                {metadata.width} × {metadata.height}
+              </TableCell>
+              <TableCell className="text-right font-mono text-xs tabular-nums">
+                {Number(metadata.fps.toFixed(2))}
+              </TableCell>
+              <TableCell className="font-mono text-xs">
+                {metadata.video_codec} / {metadata.audio_codec ?? "—"}
+              </TableCell>
               <TableCell>
-                <Badge variant="outline" data-state={stream.state} className="stream-state">
+                <Badge
+                  data-testid={`status-${id}`}
+                  variant="outline"
+                  data-state={stream.state}
+                  className="stream-state"
+                >
                   {stateLabels[stream.state]}
                 </Badge>
-                {stream.error && <p className="max-w-40 truncate text-xs text-destructive" title={stream.error}>{stream.error}</p>}
+                {stream.error && (
+                  <p className="max-w-40 truncate text-xs text-destructive" title={stream.error}>
+                    {stream.error}
+                  </p>
+                )}
               </TableCell>
               <TableCell className="text-right font-mono text-xs tabular-nums">{stream.readers}</TableCell>
               <TableCell>
                 <div className="flex items-center gap-1">
-                  <code className="max-w-56 truncate text-xs text-muted-foreground" title={stream.rtsp_url}>{stream.rtsp_url}</code>
-                  <Button size="icon-sm" variant="ghost" aria-label={`Copy RTSP URL for ${name}`} onClick={() => onCopy(stream.rtsp_url)}>
-                    <Copy />
-                  </Button>
+                  <code
+                    className="max-w-56 select-all truncate text-xs text-muted-foreground"
+                    title={stream.rtsp_url}
+                  >
+                    {stream.rtsp_url}
+                  </code>
+                  <Tip text="Copy RTSP URL">
+                    <Button
+                      data-testid={`copy-url-${id}`}
+                      size="icon-sm"
+                      variant="ghost"
+                      aria-label={`Copy RTSP URL for ${name}`}
+                      onClick={() => onCopy(stream.rtsp_url)}
+                    >
+                      <Copy />
+                    </Button>
+                  </Tip>
                 </div>
               </TableCell>
               <TableCell className="pr-4">
@@ -99,15 +141,35 @@ export function CameraTable({ cameras, busy, onLifecycle, onOpen, onCopy }: Came
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      <DropdownMenuItem onSelect={() => onOpen(id, "details")}>Details and rename</DropdownMenuItem>
-                      <DropdownMenuItem disabled={!canPreview(stream)} onSelect={() => onOpen(id, "preview")}>
+                      <DropdownMenuItem onSelect={() => onOpen(id, "details")}>View details</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onOpen(id, "rename")}>Rename</DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={busy || transitioning || !inactive}
+                        onSelect={() => onLifecycle(id, "start")}
+                      >
+                        <Play /> Start
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        disabled={busy || transitioning || inactive}
+                        onSelect={() => onLifecycle(id, "stop")}
+                      >
+                        <Square /> Stop
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onOpen(id, "preview")}>
                         <VideoIcon /> Preview
                       </DropdownMenuItem>
-                      <DropdownMenuItem disabled={busy || transitioning} onSelect={() => onLifecycle(id, "restart")}>
+                      <DropdownMenuItem
+                        disabled={busy || transitioning}
+                        onSelect={() => onLifecycle(id, "restart")}
+                      >
                         <RotateCw /> Restart
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem variant="destructive" disabled={busy} onSelect={() => onOpen(id, "delete")}>
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={busy}
+                        onSelect={() => onOpen(id, "delete")}
+                      >
                         <Trash2 /> Delete camera
                       </DropdownMenuItem>
                     </DropdownMenuContent>

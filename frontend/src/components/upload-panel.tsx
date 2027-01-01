@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import { CloudUpload, Film, LoaderCircle } from "lucide-react";
+import { CloudUpload, FolderInput, Film, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -8,7 +8,14 @@ export interface UploadProgress {
   percent: number | null;
 }
 
-export function UploadPanel({ progress, onFiles }: {
+export function UploadPanel({
+  progress,
+  onFiles,
+  onImport,
+  importing,
+}: {
+  importing: boolean;
+  onImport: () => void;
   progress: UploadProgress | null;
   onFiles: (files: File[]) => void;
 }) {
@@ -19,14 +26,14 @@ export function UploadPanel({ progress, onFiles }: {
 
   return (
     <Card
-      className="border-dashed py-5 data-[dragging=true]:border-primary data-[dragging=true]:bg-primary/10"
+      className="border-dashed py-3 data-[dragging=true]:border-primary data-[dragging=true]:bg-primary/10"
       data-dragging={dragging}
       aria-labelledby={label}
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
         dragDepth.current += 1;
-        setDragging(!progress);
+        setDragging(!progress && !importing);
       }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -42,7 +49,8 @@ export function UploadPanel({ progress, onFiles }: {
         event.preventDefault();
         dragDepth.current = 0;
         setDragging(false);
-        if (!progress && event.dataTransfer.files.length) onFiles(Array.from(event.dataTransfer.files));
+        if (!progress && !importing && event.dataTransfer.files.length)
+          onFiles(Array.from(event.dataTransfer.files));
       }}
     >
       <CardContent className="px-5">
@@ -51,12 +59,16 @@ export function UploadPanel({ progress, onFiles }: {
             {progress ? <LoaderCircle className="size-4 animate-spin" /> : <Film className="size-4" />}
           </div>
           <div className="min-w-0 flex-1">
-            <h2 id={label} className="text-sm font-semibold">Add source videos</h2>
-            <p className="text-sm text-muted-foreground">Drop video files here or browse to create cameras.</p>
+            <h2 id={label} className="text-sm font-semibold">
+              Add source videos
+            </h2>
+            <p className="text-sm text-muted-foreground">Drop MP4, MOV, MKV, AVI or WebM files here.</p>
           </div>
           <input
             ref={input}
             type="file"
+            data-testid="upload-input"
+            accept=".mp4,.mov,.mkv,.avi,.webm"
             multiple
             hidden
             aria-label="Source video files"
@@ -66,17 +78,34 @@ export function UploadPanel({ progress, onFiles }: {
               if (files.length && !progress) onFiles(files);
             }}
           />
-          <Button disabled={progress !== null} onClick={() => input.current?.click()}>
-            <CloudUpload /> Choose files
+          <Button disabled={progress !== null || importing} onClick={() => input.current?.click()}>
+            <CloudUpload /> Upload Videos
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!!progress || importing}
+            onClick={onImport}
+            title="Import supported videos from the server import directory"
+          >
+            <FolderInput /> {importing ? "Importing…" : "Import Folder"}
           </Button>
         </div>
         {progress && (
           <div className="mt-4 grid gap-2">
             <p className="flex justify-between text-sm text-muted-foreground" role="status">
-              <span>{progress.percent === 100 ? "Processing videos…" : `Uploading ${progress.count} ${progress.count === 1 ? "file" : "files"}…`}</span>
+              <span>
+                {progress.percent === 100
+                  ? "Processing videos…"
+                  : `Uploading ${progress.count} ${progress.count === 1 ? "file" : "files"}…`}
+              </span>
               {progress.percent !== null && <span>{progress.percent}%</span>}
             </p>
-            <progress aria-label="Upload progress" className="h-2 w-full accent-primary" max={100} value={progress.percent ?? undefined} />
+            <progress
+              aria-label="Upload progress"
+              className="h-2 w-full accent-primary"
+              max={100}
+              value={progress.percent ?? undefined}
+            />
           </div>
         )}
       </CardContent>

@@ -8,14 +8,20 @@ export function useInventory() {
   const client = useQueryClient();
   const [feed, setFeed] = useState<Feed>("connecting");
   const videos = useQuery({
-    queryKey: ["videos"], queryFn: ({ signal }) => api.videos(signal), refetchInterval: 15_000,
+    queryKey: ["videos"],
+    queryFn: ({ signal }) => api.videos(signal),
+    refetchInterval: 15_000,
   });
   const health = useQuery({
-    queryKey: ["health"], queryFn: ({ signal }) => api.health(signal), refetchInterval: 10_000,
+    queryKey: ["health"],
+    queryFn: ({ signal }) => api.health(signal),
+    refetchInterval: 10_000,
   });
   const streams = useQuery({
-    queryKey: ["streams"], queryFn: ({ signal }) => api.streams(signal),
-    enabled: feed !== "live", refetchInterval: feed === "live" ? false : 3_000,
+    queryKey: ["streams"],
+    queryFn: ({ signal }) => api.streams(signal),
+    enabled: feed !== "live",
+    refetchInterval: feed === "live" ? false : 3_000,
   });
 
   useEffect(() => {
@@ -35,8 +41,8 @@ export function useInventory() {
         // Never let an older in-flight poll replace a new event.
         void client.cancelQueries({ queryKey: ["streams"] });
         const previous = client.getQueryData<Stream[]>(["streams"]);
-        const ids = new Set(snapshot.map(s => s.id));
-        if (previous && (previous.length !== ids.size || previous.some(s => !ids.has(s.id)))) {
+        const ids = new Set(snapshot.map((s) => s.id));
+        if (previous && (previous.length !== ids.size || previous.some((s) => !ids.has(s.id)))) {
           void client.invalidateQueries({ queryKey: ["videos"] });
         }
         client.setQueryData(["streams"], snapshot);
@@ -51,9 +57,9 @@ export function useInventory() {
     };
   }, [client]);
 
-  const liveById = new Map(streams.data?.map(stream => [stream.id, stream]));
+  const liveById = new Map(streams.data?.map((stream) => [stream.id, stream]));
   return {
-    cameras: videos.data?.map(video => ({ ...video, stream: liveById.get(video.id) ?? video.stream })),
+    cameras: videos.data?.map((video) => ({ ...video, stream: liveById.get(video.id) ?? video.stream })),
     health: health.isError ? undefined : health.data,
     feed,
     videoError: videos.error ? errorMessage(videos.error) : "",

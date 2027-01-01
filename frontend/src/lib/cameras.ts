@@ -9,25 +9,45 @@ export const stateLabels: Record<StreamState, string> = {
   error: "Error",
 };
 
-export function canPreview(stream: Stream) {
-  return stream.preview_url !== null &&
-    (stream.state === "streaming" || stream.state === "waiting_for_clients");
+export function isActive(stream: Stream) {
+  return stream.state === "streaming" || stream.state === "waiting_for_clients";
 }
 
-export function filterCameras(cameras: Video[], search: string, state: StreamState | "all") {
+export function canPreview(stream: Stream) {
+  return stream.preview_url !== null && isActive(stream);
+}
+
+export function filterCameras(cameras: Video[], search: string, state: StreamState | "active" | "all") {
   const query = search.trim().toLowerCase();
-  return cameras.filter((camera) =>
-    (state === "all" || camera.stream.state === state) &&
-    [camera.camera_name, camera.filename, camera.stream.path, camera.stream.rtsp_url, camera.metadata.video_codec]
-      .some((value) => value.toLowerCase().includes(query)),
+  return cameras.filter(
+    (camera) =>
+      (state === "all" || (state === "active" && isActive(camera.stream)) || camera.stream.state === state) &&
+      [
+        camera.camera_name,
+        camera.filename,
+        camera.stream.path,
+        camera.stream.rtsp_url,
+        camera.metadata.video_codec,
+        camera.metadata.audio_codec ?? "",
+      ].some((value) => value.toLowerCase().includes(query)),
   );
 }
 
 export function exportCameras(cameras: Video[], format: "json" | "csv") {
-  const url = URL.createObjectURL(new Blob(
-    [format === "json" ? JSON.stringify(cameras, null, 2) : cameraCsv(cameras)],
-    { type: format === "json" ? "application/json" : "text/csv;charset=utf-8" },
-  ));
+  const url = URL.createObjectURL(
+    new Blob(
+      [
+        format === "json"
+          ? JSON.stringify(
+              cameras.map(({ camera_name, stream }) => ({ camera_name, rtsp_url: stream.rtsp_url })),
+              null,
+              2,
+            )
+          : cameraCsv(cameras),
+      ],
+      { type: format === "json" ? "application/json" : "text/csv;charset=utf-8" },
+    ),
+  );
   const link = document.createElement("a");
   link.href = url;
   link.download = `streamlab-cameras.${format}`;
@@ -38,16 +58,8 @@ export function exportCameras(cameras: Video[], format: "json" | "csv") {
 }
 
 export function cameraCsv(cameras: Video[]) {
-  const headers = [
-    "id", "camera_name", "filename", "path", "width", "height", "fps",
-    "video_codec", "audio_codec", "duration_seconds", "size_bytes", "state",
-    "readers", "rtsp_url", "local_rtsp_url", "mode",
-  ];
-  const rows = cameras.map(({ id, camera_name, filename, metadata, stream }) => [
-    id, camera_name, filename, stream.path, metadata.width, metadata.height, metadata.fps,
-    metadata.video_codec, metadata.audio_codec ?? "", metadata.duration_seconds, metadata.size_bytes,
-    stream.state, stream.readers, stream.rtsp_url, stream.local_rtsp_url, stream.mode,
-  ]);
+  const headers = ["camera_name", "rtsp_url"];
+  const rows = cameras.map(({ camera_name, stream }) => [camera_name, stream.rtsp_url]);
   return [headers.join(","), ...rows.map((row) => row.map(csvCell).join(","))].join("\r\n") + "\r\n";
 }
 
