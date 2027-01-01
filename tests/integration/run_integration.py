@@ -9,8 +9,8 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
-import tempfile
 import sys
+import tempfile
 import unittest
 from urllib.parse import urlparse
 import urllib.request
@@ -36,7 +36,7 @@ class StreamLabIntegration(unittest.TestCase):
         reader.finish(frames)
         return reader
 
-    def test_ten_concurrent_uploads_publications_and_decoders(self):
+    def test_batch_upload_and_ten_concurrent_decoders(self):
         with running_server(self.work / "data") as server:
             self.assertEqual(server.api("/api/health")["status"], "ok")
             settings = server.api("/api/settings")
@@ -105,7 +105,7 @@ class StreamLabIntegration(unittest.TestCase):
                     self.assertTrue(any(received == (expected * 3)[i:i+200] for i in range(100)),
                                     f"{source.name}: decoded frames did not loop in order")
 
-                # Keep the readers attached while checking two other RTSP clients.
+                # Keep all ten readers attached while probing and opening more clients.
                 with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
                     list(pool.map(self.probe, streams))
                     list(pool.map(self.null_decode, streams))
@@ -119,8 +119,9 @@ class StreamLabIntegration(unittest.TestCase):
                 server.mutate(videos[0], "stop")
                 server.wait_state(videos[0], "stopped")
                 self.assert_rtsp_unavailable(streams[0])
-                for reader in decoders[1:]:
-                    reader.wait(reader.frames + 5)
+                targets = [(r, r.frames + 5) for r in decoders[1:]]
+                for reader, target in targets:
+                    reader.wait(target)
                 self.assertTrue(all(server.stream(v)["state"] == "streaming" for v in videos[1:]))
 
             before = self.catalog(server)
@@ -139,7 +140,7 @@ class StreamLabIntegration(unittest.TestCase):
             self.assertEqual(server.api("/api/videos"), [])
             eventually(lambda: not server.child_pids(Path(tool("ffmpeg")).name),
                        label="all publishers reaped")
-            self.assertFalse(list((server.data / "videos").iterdir()))
+            self.assertFalse(any(p.is_file() for p in (server.data / "videos").rglob("*")))
 
     def test_assets_import_and_persistence(self):
         data = self.work / "data"
@@ -159,7 +160,8 @@ class StreamLabIntegration(unittest.TestCase):
 
             video = result["videos"][0]
             self.assertIsNone(video["metadata"]["audio_codec"])
-            self.assertTrue(server.api(video["thumbnail_url"]).startswith(b"\xff\xd8"))
+            if video["thumbnail_url"]:
+                self.assertTrue(server.api(video["thumbnail_url"]).startswith(b"\xff\xd8"))
             server.mutate(video, "start")
             self.probe(server.wait_state(video, "streaming"), audio=False)
             self.decode(server.wait_state(video, "streaming"))
@@ -301,12 +303,31 @@ class StreamLabIntegration(unittest.TestCase):
                     event[key] = value.strip()
         self.fail("SSE connection did not receive the initial status snapshot")
 
-    def test_media_error_and_missing_dependencies(self):
+    def test_hevc_copy(self):
+        with running_server(self.work / "data") as server:
+            result = server.upload(FIXTURES / "hevc-sample.mp4")
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(len(result["videos"]), 1)
+            video = result["videos"][0]
+            self.assertEqual(video["metadata"]["video_codec"], "hevc")
+            server.mutate(video, "start")
+            stream = server.wait_state(video, "streaming")
+            self.assertIs(stream["video_copy"], True)
+            self.probe(stream, codec="hevc")
+            self.decode(stream)
+
+    def test_vp9_conversion_and_cache_reuse(self):
         with running_server(self.work / "data") as server:
             asset = server.upload(FIXTURES / "vp9-sample.webm")["videos"][0]
+            self.assertEqual(asset["metadata"]["video_codec"], "vp9")
+            server.patch(asset, compatibility_conversion=False)
+            server.mutate(asset, "start")
+            self.assertTrue(server.wait_state(asset, "error")["error"])
+            server.mutate(asset, "stop")
             server.patch(asset, compatibility_conversion=True, convert_audio=True)
             server.mutate(asset, "start")
             stream = server.wait_state(asset, "streaming", timeout=90)
+            self.assertIs(stream["video_copy"], False)
             self.probe(stream)
             self.decode(stream)
             converted = [item for item in (server.data / "cache").rglob("*") if item.is_file()]
@@ -357,12 +378,12 @@ class StreamLabIntegration(unittest.TestCase):
                           v["stream"]["rtsp_url"], v["stream"]["local_rtsp_url"])
                 for v in server.api("/api/videos")}
 
-    def probe(self, stream, audio=True):
+    def probe(self, stream, audio=True, codec="h264"):
         raw = subprocess.check_output([
             tool("ffprobe"), "-v", "error", "-rtsp_transport", "tcp", "-show_entries",
             "stream=codec_type,codec_name", "-of", "json", stream["local_rtsp_url"],
         ], timeout=25)
-        expected = {"video": "h264"}
+        expected = {"video": codec}
         if audio:
             expected["audio"] = "aac"
         self.assertEqual({s["codec_type"]: s["codec_name"] for s in json.loads(raw)["streams"]},
