@@ -12,6 +12,6 @@ export default defineConfig(({ mode }) => {
     build: { outDir: "dist" },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: { proxy: { "/api": env.STREAMLAB_API_TARGET || "http://127.0.0.1:8080" } },
-    test: { environment: "jsdom" },
+    test: { environment: "jsdom", include: ["src/**/*.{vitest,test,spec}.{ts,tsx}"] },
   };
 });
