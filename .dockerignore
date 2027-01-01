@@ -1,0 +1,13 @@
+.git
+target
+data
+test-results
+playwright-report
+node_modules
+**/node_modules
+frontend/dist
+tests/fixtures
+.DS_Store
+*.log
+dist
+**/__pycache__
