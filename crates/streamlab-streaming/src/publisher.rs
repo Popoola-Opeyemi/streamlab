@@ -1,5 +1,4 @@
 use std::{
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -12,7 +11,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use crate::{demand::Demand, process::Process, Settings};
+use crate::{demand::Demand, media::Media, process::Process, Settings};
 
 const POLL: Duration = Duration::from_millis(350);
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
@@ -32,6 +31,9 @@ pub(crate) async fn run(
     let result = manage(&settings, &spec, generation, &mut cancelled, &status).await;
     if let Err(error) = result {
         tracing::warn!(path = %spec.path, %error, "publisher stopped");
+        if let Err(error) = settings.control.delete(&spec.path).await {
+            tracing::warn!(path = %spec.path, %error, "could not disarm the failed publisher");
+        }
         update(&status, |status| {
             status.state = StreamState::Error;
             status.error = Some(format!("{error:#}"));
@@ -48,7 +50,9 @@ async fn manage(
     cancelled: &mut watch::Receiver<()>,
     status: &Status,
 ) -> Result<()> {
-    let media = Media::from_spec(spec)?;
+    let Some(media) = Media::prepare(settings, spec, cancelled).await? else {
+        return Ok(());
+    };
     let mut demand = if spec.mode == PublishMode::OnDemand {
         Some(Demand::open(&settings.runtime, generation)?)
     } else {
@@ -58,7 +62,7 @@ async fn manage(
         .control
         .add(&spec.path, demand.as_ref().map(Demand::hook))
         .await?;
-    update(status, |status| status.video_copy = Some(true));
+    update(status, |status| status.video_copy = Some(media.video_copy));
 
     let mut failures = 0;
     loop {
@@ -164,7 +168,7 @@ async fn publish(
         .arg(format!("rtsp://{}/{}", settings.publish, spec.path));
     let mut child = Process::spawn(&mut command).context("could not start FFmpeg publisher")?;
 
-    let started = Instant::now();
+    let mut last_online = Instant::now();
     let mut online_since = None;
     let mut last_packet = Instant::now();
     let mut bytes = 0;
@@ -186,9 +190,10 @@ async fn publish(
 
             let path = settings.control.path(&spec.path).await;
             match path {
-                Ok(Some(observed)) if observed.online => {
-                    let since = online_since.get_or_insert_with(Instant::now);
-                    *stable = since.elapsed() >= STABLE_TIME;
+                Ok(Some(observed)) if observed.online && observed.available => {
+                    last_online = Instant::now();
+                    let since = online_since.get_or_insert(last_online);
+                    *stable |= since.elapsed() >= STABLE_TIME;
                     if observed.inbound_bytes != bytes {
                         bytes = observed.inbound_bytes;
                         last_packet = Instant::now();
@@ -203,11 +208,12 @@ async fn publish(
                     }
                 }
                 unknown => {
+                    online_since = None;
                     update(status, |status| {
                         status.state = StreamState::Starting;
                         status.readers = 0;
                     });
-                    if started.elapsed() >= READY_TIMEOUT {
+                    if last_online.elapsed() >= READY_TIMEOUT {
                         unknown?;
                         bail!("MediaMTX did not report the FFmpeg publisher online");
                     }
@@ -238,39 +244,5 @@ fn update(status: &Status, change: impl FnOnce(&mut RuntimeStatus)) {
     let mut status = status.lock().unwrap();
     if status.state != StreamState::Stopping {
         change(&mut status);
-    }
-}
-
-struct Media {
-    input: std::path::PathBuf,
-    audio: Option<&'static str>,
-}
-
-impl Media {
-    fn from_spec(spec: &StreamSpec) -> Result<Self> {
-        if !matches!(spec.metadata.video_codec.as_str(), "h264" | "hevc" | "h265") {
-            bail!(
-                "video codec {} requires compatibility conversion to H.264",
-                spec.metadata.video_codec
-            );
-        }
-        Ok(Self {
-            input: spec.input.clone(),
-            audio: audio_encoder(spec),
-        })
-    }
-}
-
-fn audio_encoder(spec: &StreamSpec) -> Option<&'static str> {
-    let codec = spec.metadata.audio_codec.as_deref()?;
-    if spec.convert_audio && codec != "aac" {
-        Some("aac")
-    } else if matches!(
-        codec,
-        "aac" | "mp3" | "mp2" | "opus" | "pcm_alaw" | "pcm_mulaw"
-    ) {
-        Some("copy")
-    } else {
-        None
     }
 }

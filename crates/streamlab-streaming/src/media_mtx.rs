@@ -23,6 +23,7 @@ pub(crate) struct Control {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PathStatus {
     pub online: bool,
+    pub available: bool,
     pub reader_count: u32,
     pub inbound_bytes: u64,
 }
@@ -94,7 +95,7 @@ impl Control {
         #[cfg(unix)]
         fs::write(
             dir.join("demand.sh"),
-            b"exec 3>\"$1\"\nprintf x >&3\nexec sleep 2147483647\n",
+            b"exec 3>\"$1\"\nwhile printf x >&3; do sleep 1; done\n",
         )
         .await?;
 
@@ -143,7 +144,7 @@ impl Control {
             ))
         });
         if let Err(error) = ready {
-            child.stop().await.context("could not reap MediaMTX")?;
+            child.terminate().await.context("could not reap MediaMTX")?;
             return Err(error);
         }
         Ok((api, child, publish))
@@ -162,7 +163,7 @@ impl Control {
         let mut settings = json!({"overridePublisher": false});
         if let Some(hook) = hook {
             settings["runOnDemand"] = Value::String(hook);
-            settings["runOnDemandStartTimeout"] = json!("30s");
+            settings["runOnDemandStartTimeout"] = json!("45s");
             settings["runOnDemandCloseAfter"] = json!("5s");
         }
         self.request(
