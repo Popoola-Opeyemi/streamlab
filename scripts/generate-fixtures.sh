@@ -46,5 +46,6 @@ done
 generate 11 video-only.mp4 libx264 none
 generate 12 hevc-sample.mp4 libx265 aac
 generate 13 vp9-sample.webm libvpx-vp9 libopus
+"$ffmpeg" -nostdin -loglevel error -y -f lavfi -i "sine=frequency=440:duration=1" -c:a aac "$out/audio-only.mp4"
 printf '\000\000\000\030ftypisom' > "$out/corrupted.mp4"
 printf 'This is plain text.\n' > "$out/not-a-video.txt"

@@ -12,7 +12,11 @@ services:
     volumes:
       - streamlab-data:/var/lib/streamlab
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/health | tr -d '[:space:]' | grep -q '"rtsp_healthy":true'"]
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://127.0.0.1:8080/api/health |
+          tr -d '[:space:]' | grep -q '"rtsp_healthy":true'
       interval: 10s
       timeout: 3s
       retries: 3

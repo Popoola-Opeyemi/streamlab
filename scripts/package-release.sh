@@ -14,6 +14,9 @@ case "$version" in
     ''|*[!a-zA-Z0-9._-]*) echo "Invalid package version: $version" >&2; exit 2 ;;
 esac
 
+if [[ -z ${STREAMLAB_PACKAGE_BIN:-} ]]; then
+    make -C "$repo" build
+fi
 source_binary=${STREAMLAB_PACKAGE_BIN:-"$repo/target/release/$binary"}
 if [[ ! -f "$source_binary" ]]; then
     echo "Release binary missing: $source_binary. Run make build first." >&2
@@ -21,7 +24,7 @@ if [[ ! -f "$source_binary" ]]; then
 fi
 
 name=streamlab-$version-$platform-$machine
-output=${1:-"$repo/target/packages"}
+output=${1:-"$repo/dist"}
 mkdir -p "$output"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT

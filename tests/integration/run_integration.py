@@ -146,11 +146,11 @@ class StreamLabIntegration(unittest.TestCase):
         data = self.work / "data"
         with running_server(data) as server:
             result = server.upload(*(FIXTURES / file for file in (
-                "video-only.mp4", "corrupted.mp4", "not-a-video.txt",
+                "video-only.mp4", "corrupted.mp4", "not-a-video.txt", "audio-only.mp4",
             )))
             self.assertEqual(len(result["videos"]), 1)
             self.assertEqual({e["filename"] for e in result["errors"]},
-                             {"corrupted.mp4", "not-a-video.txt"})
+                             {"corrupted.mp4", "not-a-video.txt", "audio-only.mp4"})
             self.assertTrue(all(e["code"] and e["message"] for e in result["errors"]))
             # Verify all-invalid requests have stable, structured item errors.
             failed = server.upload(FIXTURES / "corrupted.mp4")
@@ -396,7 +396,7 @@ class StreamLabIntegration(unittest.TestCase):
             "-progress", "pipe:1", "-f", "null", "-",
         ], capture_output=True, text=True, timeout=25)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("frame=5", result.stdout.splitlines())
+        self.assertRegex(result.stdout, r"(?m)^frame=\s*5$")
 
     @staticmethod
     def gst_available():

@@ -2,12 +2,12 @@
 ARG MEDIAMTX_VERSION=1.23.0
 FROM bluenviron/mediamtx:${MEDIAMTX_VERSION} AS mediamtx
 
-FROM node:22-bookworm-slim AS frontend
+FROM oven/bun:1 AS frontend
 WORKDIR /app/frontend
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+COPY frontend/package.json frontend/bun.lock ./
+RUN bun install --frozen-lockfile
 COPY frontend/ ./
-RUN npm run build
+RUN bun --bun run build
 
 FROM rust:bookworm AS backend
 WORKDIR /app
@@ -21,7 +21,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home streamlab \
-    && install -d -o streamlab -g streamlab /var/lib/streamlab/import
+    && install -d -o streamlab -g streamlab /var/lib/streamlab /var/lib/streamlab/import
 COPY --from=backend /app/target/release/streamlab-server /usr/local/bin/streamlab-server
 COPY --from=mediamtx /mediamtx /usr/local/bin/mediamtx
 USER streamlab
