@@ -1,141 +1,63 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { api, errorMessage, type Health, type Stream, type Video } from "./api";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorMessage, type Stream } from "./api";
 
 type Feed = "connecting" | "live" | "polling";
 
 export function useInventory() {
-  const [videos, setVideos] = useState<Video[]>();
-  const [streams, setStreams] = useState<Stream[]>();
-  const [health, setHealth] = useState<Health>();
+  const client = useQueryClient();
   const [feed, setFeed] = useState<Feed>("connecting");
-  const [videoError, setVideoError] = useState("");
-  const [statusError, setStatusError] = useState("");
-  const videoRequest = useRef<AbortController | null>(null);
-  const pollNow = useRef<(() => void) | null>(null);
-
-  const refreshVideos = useCallback(async () => {
-    videoRequest.current?.abort();
-    const controller = new AbortController();
-    videoRequest.current = controller;
-    try {
-      const snapshot = await api.videos(controller.signal);
-      if (!controller.signal.aborted) {
-        setVideos(snapshot);
-        setVideoError("");
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) setVideoError(errorMessage(error));
-    }
-  }, []);
+  const videos = useQuery({
+    queryKey: ["videos"], queryFn: ({ signal }) => api.videos(signal), refetchInterval: 15_000,
+  });
+  const health = useQuery({
+    queryKey: ["health"], queryFn: ({ signal }) => api.health(signal), refetchInterval: 10_000,
+  });
+  const streams = useQuery({
+    queryKey: ["streams"], queryFn: ({ signal }) => api.streams(signal),
+    enabled: feed !== "live", refetchInterval: feed === "live" ? false : 3_000,
+  });
 
   useEffect(() => {
-    const controller = new AbortController();
-    let source: EventSource | undefined;
-    let polling = true;
-    let poll: AbortController | undefined;
-    let knownIds: string | undefined;
-
-    function updateStreams(snapshot: Stream[]) {
-      const ids = snapshot.map(({ id }) => id).sort((a, b) => a - b).join(",");
-      if (knownIds !== undefined && ids !== knownIds) void refreshVideos();
-      knownIds = ids;
-      setStreams(snapshot);
-      setStatusError("");
+    const fallback = () => setFeed("polling");
+    if (typeof EventSource === "undefined") {
+      fallback();
+      return;
     }
-
-    async function pollStreams() {
-      if (!polling || poll) return;
-      const pending = new AbortController();
-      poll = pending;
+    const source = new EventSource(api.events);
+    const timeout = window.setTimeout(fallback, 4_000);
+    source.addEventListener("error", fallback);
+    source.addEventListener("status", (event: MessageEvent<string>) => {
       try {
-        const snapshot = await api.streams(pending.signal);
-        if (!pending.signal.aborted) updateStreams(snapshot);
-      } catch (error) {
-        if (!pending.signal.aborted) setStatusError(errorMessage(error));
-      } finally {
-        if (poll === pending) poll = undefined;
-      }
-    }
-
-    async function refreshHealth() {
-      try {
-        const snapshot = await api.health(controller.signal);
-        if (!controller.signal.aborted) setHealth(snapshot);
-      } catch {
-        if (!controller.signal.aborted) setHealth(undefined);
-      }
-    }
-
-    pollNow.current = () => {
-      // Replace a poll issued before a mutation finished.
-      poll?.abort();
-      poll = undefined;
-      void pollStreams();
-      void refreshHealth();
-    };
-
-    void refreshVideos();
-    void pollStreams();
-    void refreshHealth();
-    const statusTimer = window.setInterval(pollStreams, 3_000);
-    const metadataTimer = window.setInterval(refreshVideos, 15_000);
-    const healthTimer = window.setInterval(refreshHealth, 10_000);
-
-    function enterFallback() {
-      polling = true;
-      setFeed("polling");
-      void pollStreams();
-    }
-
-    const connectionTimer = window.setTimeout(() => {
-      if (polling) enterFallback();
-    }, 4_000);
-
-    if (typeof EventSource !== "undefined") {
-      source = new EventSource(api.events);
-      source.addEventListener("status", (event: MessageEvent<string>) => {
-        try {
-          const snapshot = JSON.parse(event.data) as Stream[];
-          if (!Array.isArray(snapshot)) throw new Error("Invalid status snapshot");
-          polling = false;
-          poll?.abort();
-          poll = undefined;
-          updateStreams(snapshot);
-          setFeed("live");
-        } catch {
-          enterFallback();
+        const snapshot: Stream[] = JSON.parse(event.data);
+        if (!Array.isArray(snapshot)) throw new Error("Invalid stream list");
+        window.clearTimeout(timeout);
+        // Never let an older in-flight poll replace a new event.
+        void client.cancelQueries({ queryKey: ["streams"] });
+        const previous = client.getQueryData<Stream[]>(["streams"]);
+        const ids = new Set(snapshot.map(s => s.id));
+        if (previous && (previous.length !== ids.size || previous.some(s => !ids.has(s.id)))) {
+          void client.invalidateQueries({ queryKey: ["videos"] });
         }
-      });
-      source.addEventListener("error", enterFallback);
-    } else {
-      enterFallback();
-    }
-
+        client.setQueryData(["streams"], snapshot);
+        setFeed("live");
+      } catch {
+        fallback();
+      }
+    });
     return () => {
-      source?.close();
-      controller.abort();
-      poll?.abort();
-      videoRequest.current?.abort();
-      pollNow.current = null;
-      window.clearTimeout(connectionTimer);
-      window.clearInterval(statusTimer);
-      window.clearInterval(metadataTimer);
-      window.clearInterval(healthTimer);
+      window.clearTimeout(timeout);
+      source.close();
     };
-  }, [refreshVideos]);
+  }, [client]);
 
-  const refresh = useCallback(() => {
-    pollNow.current?.();
-    return refreshVideos();
-  }, [refreshVideos]);
-
-  const liveById = new Map(streams?.map((stream) => [stream.id, stream]));
+  const liveById = new Map(streams.data?.map(stream => [stream.id, stream]));
   return {
-    cameras: videos?.map((video) => ({ ...video, stream: liveById.get(video.id) ?? video.stream })),
-    health,
+    cameras: videos.data?.map(video => ({ ...video, stream: liveById.get(video.id) ?? video.stream })),
+    health: health.isError ? undefined : health.data,
     feed,
-    videoError,
-    statusError,
-    refresh,
+    videoError: videos.error ? errorMessage(videos.error) : "",
+    statusError: streams.error ? errorMessage(streams.error) : "",
+    refresh: () => Promise.all([videos.refetch(), streams.refetch(), health.refetch()]),
   };
 }

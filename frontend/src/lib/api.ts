@@ -120,6 +120,11 @@ function upload(files: File[], onProgress: (progress: number | null) => void): P
 
 export const api = {
   events: "/api/events",
+  importVideos: (filenames?: string[]) => request<UploadResult>("/videos/import", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filenames }),
+  }),
+  video: (id: number) => request<Video>(`/videos/${id}`),
+  stream: (id: number) => request<Stream>(`/streams/${id}`),
   health: (signal?: AbortSignal) => request<Health>("/health", { signal }),
   videos: (signal?: AbortSignal) => request<Video[]>("/videos", { signal }),
   streams: (signal?: AbortSignal) => request<Stream[]>("/streams", { signal }),
