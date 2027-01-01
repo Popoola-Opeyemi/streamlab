@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    io,
+    fmt, io,
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,6 +14,30 @@ use tokio::{
 };
 
 const LOG_BYTES: usize = 8 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct ReapError {
+    name: &'static str,
+    source: io::Error,
+}
+
+impl ReapError {
+    pub(crate) fn new(name: &'static str, source: io::Error) -> Self {
+        Self { name, source }
+    }
+}
+
+impl fmt::Display for ReapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "could not reap {}: {}", self.name, self.source)
+    }
+}
+
+impl std::error::Error for ReapError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
 
 pub(crate) struct Process {
     child: Child,

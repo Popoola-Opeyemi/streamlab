@@ -7,7 +7,10 @@ use anyhow::{bail, Context, Result};
 use streamlab_core::StreamSpec;
 use tokio::{fs, process::Command, sync::watch, time};
 
-use crate::{process::Process, Settings};
+use crate::{
+    process::{Process, ReapError},
+    Settings,
+};
 
 pub(crate) struct Media {
     pub input: PathBuf,
@@ -83,6 +86,7 @@ impl Media {
                         }));
                     }
                     Ok(false) => return Ok(None),
+                    Err(error) if error.is::<ReapError>() => return Err(error),
                     Err(error) => {
                         tracing::warn!(path = %spec.path, %error, "VideoToolbox failed, falling back to libx264");
                         Some(error)
@@ -184,7 +188,7 @@ async fn convert(
     let exit = tokio::select! {
         biased;
         _ = cancelled.changed() => {
-            child.stop().await.context("could not reap cancelled conversion")?;
+            child.stop().await.map_err(|error| ReapError::new("cancelled conversion", error))?;
             return Ok(false);
         }
         exit = time::timeout(Duration::from_secs(3600), child.wait()) => exit,
@@ -192,7 +196,7 @@ async fn convert(
     child
         .stop()
         .await
-        .context("could not reap compatibility conversion")?;
+        .map_err(|error| ReapError::new("compatibility conversion", error))?;
     child.collect_logs().await;
     let exit = exit.context("compatibility conversion timed out")??;
     if !exit.success() {
