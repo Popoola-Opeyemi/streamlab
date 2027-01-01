@@ -284,3 +284,27 @@ fn publisher_command(ffmpeg: &std::path::Path, media: &Media, url: &str) -> Comm
         .arg(url);
     command
 }
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn loops_at_input_rate_and_maps_only_selected_streams() {
+        for audio in [None, Some("copy"), Some("aac")] {
+            let media = Media { input: "path with spaces.mp4".into(), audio, video_copy: true };
+            let url = "rtsp://127.0.0.1:8554/camera-01";
+            let cmd = publisher_command("ffmpeg".as_ref(), &media, url);
+            let args: Vec<_> = cmd.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
+            assert!(args.windows(3).any(|a| a == ["-re", "-stream_loop", "-1"]));
+            for pair in [["-fflags", "+genpts"], ["-i", "path with spaces.mp4"], ["-c:v", "copy"], ["-rtsp_transport", "tcp"]] {
+                assert!(args.windows(2).any(|a| a == pair));
+            }
+            assert_eq!(args.last(), Some(&url));
+            assert_eq!(args.contains(&"-an"), audio.is_none());
+            if let Some(codec) = audio {
+                assert!(args.windows(2).any(|a| a == ["-c:a", codec]));
+            }
+        }
+    }
+}
