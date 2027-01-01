@@ -1,32 +1,33 @@
-const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+import path from 'node:path';
+import { readFileSync } from 'node:fs';
+import { test, expect, type Page, type Locator, type APIRequestContext } from '@playwright/test';
 
-const fixture = (file) => path.resolve(__dirname, '../fixtures', file);
+const fixture = (file: string) => path.resolve(__dirname, '../fixtures', file);
 
-async function videos(request) {
+async function videos(request: APIRequestContext) {
   const response = await request.get('/api/videos');
   expect(response.ok()).toBe(true);
   return response.json();
 }
 
-async function streamState(request, id) {
+async function streamState(request: APIRequestContext, id: number) {
   const response = await request.get(`/api/streams/${id}`);
   expect(response.ok()).toBe(true);
   return (await response.json()).state;
 }
 
 // Accept standard native elements and the equivalent accessible React control.
-function nav(page, name) {
+function nav(page: Page, name: RegExp) {
   return page.getByRole('link', { name, exact: true })
     .or(page.getByRole('button', { name, exact: true }))
     .or(page.getByRole('tab', { name, exact: true }));
 }
 
-function control(scope, name) {
+function control(scope: Page | Locator, name: RegExp) {
   return scope.getByRole('button', { name });
 }
 
-async function upload(page, filenames) {
+async function upload(page: Page, filenames: string[]) {
   const input = page.locator('input[type=file]').first();
   if (await input.count()) {
     await input.setInputFiles(filenames.map(fixture));
@@ -40,7 +41,7 @@ async function upload(page, filenames) {
 }
 
 test('upload, partial failure, publish, copy, HLS preview, restart and stop', async ({ page, request }) => {
-  const previewRequests = [];
+  const previewRequests: string[] = [];
   page.on('request', (sent) => {
     if (new URL(sent.url()).pathname.startsWith('/api/preview/')) {
       previewRequests.push(sent.url());
@@ -86,7 +87,7 @@ test('upload, partial failure, publish, copy, HLS preview, restart and stop', as
   const media = page.locator('video').first();
   await expect(media).toBeVisible();
   await expect.poll(
-    () => media.evaluate((element) => {
+    () => media.evaluate((element: HTMLVideoElement) => {
       const quality = element.getVideoPlaybackQuality();
       return element.videoWidth > 0 && element.currentTime > 0 &&
         quality.totalVideoFrames > quality.droppedVideoFrames;
@@ -98,7 +99,13 @@ test('upload, partial failure, publish, copy, HLS preview, restart and stop', as
   if (await dismiss.count()) {
     await dismiss.first().click();
   }
-  await control(page, /^restart(?: stream| camera)?$/i).first().click();
+  const [restarted] = await Promise.all([
+    page.waitForResponse((reply) =>
+      reply.request().method() === 'POST' &&
+      new URL(reply.url()).pathname === `/api/streams/${video.id}/restart`),
+    control(page, /^restart(?: stream| camera)?$/i).first().click(),
+  ]);
+  expect(restarted.ok()).toBe(true);
   await expect.poll(() => streamState(request, video.id)).toBe('streaming');
   await control(page, /^stop(?: stream| camera)?$/i).first().click();
   await expect.poll(() => streamState(request, video.id)).toBe('stopped');
@@ -106,14 +113,12 @@ test('upload, partial failure, publish, copy, HLS preview, restart and stop', as
 });
 
 test('library and settings reflect persisted backend data after reload', async ({ page, request }) => {
-  const existing = await videos(request);
-  expect(existing.length).toBeGreaterThanOrEqual(0);
   const response = await request.post('/api/videos', {
     multipart: {
       files: {
         name: 'persistent-camera.mp4',
         mimeType: 'video/mp4',
-        buffer: require('node:fs').readFileSync(fixture('video-only.mp4')),
+        buffer: readFileSync(fixture('video-only.mp4')),
       },
     },
   });
@@ -146,7 +151,12 @@ test('library and settings reflect persisted backend data after reload', async (
     .or(page.getByRole('textbox', { name: /host|address|interface/i }));
   await expect(hostControl.first()).toBeVisible();
   await expect.poll(async () =>
-    hostControl.first().evaluate((input) => input.value || input.textContent)
+    hostControl.first().evaluate((input) => {
+      if (input instanceof HTMLInputElement || input instanceof HTMLSelectElement) {
+        return input.value;
+      }
+      return input.textContent;
+    })
   ).toContain(host);
 });
 

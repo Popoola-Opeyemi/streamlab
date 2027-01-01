@@ -140,17 +140,21 @@ def run_case(root, count, mode, args):
 
                 stream = eventually(ready, timeout=args.startup_timeout,
                                     label=f"{video['stream']['path']} streaming")
-                assert stream["video_copy"] is (mode == "copy"), stream
-                return Decoder(stream["local_rtsp_url"])
+                ready_seconds = time.monotonic() - start_requested
+                if mode == "copy":
+                    assert stream["video_copy"] is True, stream
+                return Decoder(stream["local_rtsp_url"]), ready_seconds, stream["video_copy"]
 
             futures = [(video, pool.submit(connect, video)) for video in videos]
             active = {}
+            publication = {}
             for video, future in futures:
                 path = video["stream"]["path"]
                 try:
-                    decoder = future.result()
+                    decoder, ready_seconds, video_copy = future.result()
                     readers.callback(decoder.close)
                     active[path] = decoder
+                    publication[path] = {"ready_seconds": ready_seconds, "video_copy": video_copy}
                 except (AssertionError, OSError) as error:
                     result["errors"].append(f"{path}: {error}")
 
@@ -162,6 +166,14 @@ def run_case(root, count, mode, args):
                 except (AssertionError, OSError) as error:
                     result["errors"].append(f"{path}: {error}")
 
+            if mode == "conversion" and len(active) == count:
+                cache_files = [
+                    file for file in (server.data / "cache").rglob("*.mp4")
+                    if not file.name.startswith(".") and file.stat().st_size > 0
+                ]
+                result["conversion_cache_files"] = len(cache_files)
+                if not cache_files:
+                    result["errors"].append("Conversion produced no completed H.264 cache files")
             if len(active) == count and all(reader.first_seconds is not None for reader in active.values()):
                 sampler.phase = "steady"
                 initial = path_counters(server, paths)
@@ -200,10 +212,13 @@ def run_case(root, count, mode, args):
                 if decoder.proc.poll() is not None:
                     result["errors"].append(f"{path}: decoder exited: {decoder.diagnostics()}")
                 result["decoders"].append({
-                    "path": path, "frames": decoder.frames, "attach_to_first_frame_seconds": first,
+                    "path": path, "frames": decoder.frames, **publication[path],
+                    "attach_to_first_frame_seconds": first,
                     "start_to_first_frame_seconds": (decoder.started + first - start_requested
                                                      if first is not None else None),
                 })
+            result["publication_ready_seconds"] = latencies([row["ready_seconds"]
+                                                              for row in result["decoders"]])
             result["start_to_first_frame_seconds"] = latencies([
                 row["start_to_first_frame_seconds"] for row in result["decoders"]
                 if row["start_to_first_frame_seconds"] is not None
@@ -237,6 +252,49 @@ def run_case(root, count, mode, args):
     return result
 
 
+def write_report(output, report):
+    output.write_text(json.dumps(report, indent=2) + "\n")
+
+    def number(value):
+        return "—" if value is None else f"{value:.2f}"
+
+    lines = [
+        "# StreamLab local benchmark", "",
+        f"Host: {report['system']} ({report['logical_cpus']} logical CPUs).",
+        f"Steady collection window: {report['steady_seconds']} seconds per case.", "",
+        "| Mode | Streams | Decoded | Ready p95 s | First frame p95 s | Attach p95 s | "
+        "Steady mean CPU % | Steady peak RSS MiB | In Mbps | Out Mbps | Errors | Restarts | "
+        "Shutdown clean |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for case in report["cases"]:
+        steady = case.get("processes", {}).get("steady", {}).get("total", {})
+        network = case.get("network", {})
+        values = [
+            case["mode"], case["streams"],
+            sum(row["attach_to_first_frame_seconds"] is not None for row in case["decoders"]),
+            number((case.get("publication_ready_seconds") or {}).get("p95")),
+            number((case.get("start_to_first_frame_seconds") or {}).get("p95")),
+            number((case.get("attach_to_first_frame_seconds") or {}).get("p95")),
+            number(steady.get("mean_cpu_percent")),
+            number(steady["peak_rss_kib"] / 1024 if steady else None),
+            number(network["inbound_bits_per_second"] / 1e6 if network else None),
+            number(network["outbound_bits_per_second"] / 1e6 if network else None),
+            len(case["errors"]), case["restart_total"],
+            "yes" if (case["shutdown_cleanup"] or {}).get("ok") else "no",
+        ]
+        lines.append("| " + " | ".join(map(str, values)) + " |")
+    lines.extend([
+        "", "Ready and first frame are timed from the start-all request. Attach measures "
+        "from launching each viewer. CPU sums per-process ps readings. RSS sums resident "
+        "sizes and can count shared pages in more than one process. Viewer CPU and RSS "
+        "are excluded. Network rates come from MediaMTX path counter deltas.", "",
+        "The JSON report includes startup and steady measurements for each process group, "
+        "per-path decode and restart results, shutdown timings, errors, and backend log paths.",
+    ])
+    output.with_suffix(".md").write_text("\n".join(lines) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--counts", type=int, nargs="+", default=[1, 5, 10, 20])
@@ -247,6 +305,8 @@ def main():
     parser.add_argument("--startup-timeout", type=float, default=120)
     parser.add_argument("--output", type=Path, default=ROOT / "test-results/benchmark.json")
     args = parser.parse_args()
+    if args.output.suffix != ".json":
+        parser.error("--output must end in .json")
     if min(args.counts) < 1 or max(args.counts) > 99:
         parser.error("counts must be between 1 and 99")
     if args.seconds <= 0 or args.sample_seconds <= 0 or args.startup_timeout <= 0:
@@ -266,10 +326,10 @@ def main():
             print(f"Measuring {count} {mode} stream(s)", flush=True)
             case = run_case(root, count, mode, args)
             report["cases"].append(case)
-            args.output.write_text(json.dumps(report, indent=2) + "\n")
+            write_report(args.output, report)
             print(f"  decoded {len(case['decoders'])}/{count}, "
                   f"{len(case['errors'])} errors, {case['restart_total']} restarts", flush=True)
-    print(f"Report written to {args.output}")
+    print(f"Reports written to {args.output} and {args.output.with_suffix('.md')}")
     return any(case["errors"] or case["restart_total"] for case in report["cases"])
 
 

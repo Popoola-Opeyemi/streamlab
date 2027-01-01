@@ -1,13 +1,13 @@
-const path = require('node:path');
-const { defineConfig } = require('@playwright/test');
+import path from 'node:path';
+import { defineConfig } from '@playwright/test';
 
 const port = Number(process.env.STREAMLAB_BROWSER_PORT || 18080);
 const baseURL = `http://127.0.0.1:${port}`;
 const reports = path.resolve(__dirname, '../../test-results');
 
-module.exports = defineConfig({
+export default defineConfig({
   testDir: __dirname,
-  testMatch: '**/*.spec.cjs',
+  testMatch: '**/*.spec.ts',
   outputDir: path.join(reports, 'browser-artifacts'),
   reporter: [['list'], ['html', { outputFolder: path.join(reports, 'playwright-report'), open: 'never' }]],
   workers: 1,
