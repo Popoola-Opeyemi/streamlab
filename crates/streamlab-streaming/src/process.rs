@@ -49,10 +49,11 @@ impl Process {
         if self.try_wait()?.is_none() {
             #[cfg(unix)]
             if let Some(pid) = self.child.id() {
-                // The unreaped child still owns this PID.
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                }
+                use nix::{
+                    sys::signal::{kill, Signal},
+                    unistd::Pid,
+                };
+                let _ = kill(Pid::from_raw(pid as i32), Signal::SIGTERM);
                 if let Ok(exit) = time::timeout(Duration::from_secs(2), self.wait()).await {
                     exit?;
                     return Ok(());

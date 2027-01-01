@@ -29,18 +29,22 @@ pub(crate) async fn run(
     status: Arc<Status>,
 ) -> Result<()> {
     let result = manage(&settings, &spec, generation, &mut cancelled, &status).await;
+    // Disarm during normal cancellation as well as on failure. All supervisors
+    // do this concurrently during shutdown, before MediaMTX is terminated.
+    let cleanup = if spec.mode == PublishMode::OnDemand {
+        settings.control.delete(&spec.path).await
+    } else {
+        Ok(())
+    };
     if let Err(error) = result {
         tracing::warn!(path = %spec.path, %error, "publisher stopped");
-        if let Err(error) = settings.control.delete(&spec.path).await {
-            tracing::warn!(path = %spec.path, %error, "could not disarm the failed publisher");
-        }
         update(&status, |status| {
             status.state = StreamState::Error;
             status.error = Some(format!("{error:#}"));
             status.readers = 0;
         });
     }
-    Ok(())
+    cleanup
 }
 
 async fn manage(
@@ -58,10 +62,9 @@ async fn manage(
     } else {
         None
     };
-    settings
-        .control
-        .add(&spec.path, demand.as_ref().map(Demand::hook))
-        .await?;
+    if let Some(demand) = &demand {
+        settings.control.add(&spec.path, demand.hook()).await?;
+    }
     update(status, |status| status.video_copy = Some(media.video_copy));
 
     let mut failures = 0;
@@ -77,6 +80,7 @@ async fn manage(
                 failures = 0;
                 update(status, |status| {
                     status.state = StreamState::WaitingForClients;
+                    status.error = None;
                     status.readers = 0;
                 });
                 tokio::select! {
@@ -106,7 +110,7 @@ async fn manage(
                     failures = 0;
                 }
                 update(status, |status| {
-                    status.state = StreamState::Error;
+                    status.state = StreamState::Starting;
                     status.readers = 0;
                     status.error = Some(format!("{error:#}"));
                 });

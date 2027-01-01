@@ -147,7 +147,7 @@ impl StreamingEngine for Engine {
             Some(media) => media.try_wait()?.is_some(),
             None => true,
         };
-        if !media_exited {
+        if result.is_err() && !media_exited {
             self.settings.control.delete(path).await?;
         }
         lifecycle.paths.remove(path);

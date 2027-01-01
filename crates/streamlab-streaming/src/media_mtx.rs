@@ -126,6 +126,7 @@ impl Control {
         let ready = time::timeout(Duration::from_secs(8), async {
             loop {
                 if let Some(exit) = child.try_wait()? {
+                    child.collect_logs().await;
                     bail!("MediaMTX exited ({exit}): {}", child.diagnostic());
                 }
                 if api.healthy().await && tokio::net::TcpStream::connect(publish).await.is_ok() {
@@ -163,14 +164,14 @@ impl Control {
             .is_ok()
     }
 
-    pub(crate) async fn add(&self, path: &str, hook: Option<String>) -> Result<()> {
-        let mut settings = json!({"overridePublisher": false});
-        if let Some(hook) = hook {
-            settings["runOnDemand"] = Value::String(hook);
-            settings["runOnDemandStartTimeout"] = json!("30s");
-            settings["runOnDemandRestart"] = json!(true);
-            settings["runOnDemandCloseAfter"] = json!("10s");
-        }
+    pub(crate) async fn add(&self, path: &str, hook: String) -> Result<()> {
+        let settings = json!({
+            "overridePublisher": false,
+            "runOnDemand": hook,
+            "runOnDemandStartTimeout": "30s",
+            "runOnDemandRestart": true,
+            "runOnDemandCloseAfter": "10s",
+        });
         self.request(
             Method::POST,
             &format!("/v3/config/paths/add/{path}"),
