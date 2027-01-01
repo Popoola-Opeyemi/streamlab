@@ -110,6 +110,7 @@ def run_case(root, count, mode, args):
     server = Server(directory / "data", STREAMLAB_HLS_PORT="0")
     result = {
         "streams": count, "mode": mode, "errors": [], "decoders": [], "restarts": {},
+        "decode_errors": {},
         "log": str(server.log),
     }
     sampler = None
@@ -141,8 +142,7 @@ def run_case(root, count, mode, args):
                 stream = eventually(ready, timeout=args.startup_timeout,
                                     label=f"{video['stream']['path']} streaming")
                 ready_seconds = time.monotonic() - start_requested
-                if mode == "copy":
-                    assert stream["video_copy"] is True, stream
+                assert stream["video_copy"] is (mode == "copy"), stream
                 return Decoder(stream["local_rtsp_url"]), ready_seconds, stream["video_copy"]
 
             futures = [(video, pool.submit(connect, video)) for video in videos]
@@ -164,7 +164,7 @@ def run_case(root, count, mode, args):
                 try:
                     future.result()
                 except (AssertionError, OSError) as error:
-                    result["errors"].append(f"{path}: {error}")
+                    result["decode_errors"][path] = str(error)
 
             if mode == "conversion" and len(active) == count:
                 cache_files = [
@@ -172,8 +172,8 @@ def run_case(root, count, mode, args):
                     if not file.name.startswith(".") and file.stat().st_size > 0
                 ]
                 result["conversion_cache_files"] = len(cache_files)
-                if not cache_files:
-                    result["errors"].append("Conversion produced no completed H.264 cache files")
+                if len(cache_files) != count:
+                    result["errors"].append(f"Expected {count} converted files, got {len(cache_files)}")
             if len(active) == count and all(reader.first_seconds is not None for reader in active.values()):
                 sampler.phase = "steady"
                 initial = path_counters(server, paths)
@@ -205,12 +205,12 @@ def run_case(root, count, mode, args):
                 }
                 for path, decoder in active.items():
                     if decoder.frames == initial_frames[path]:
-                        result["errors"].append(f"{path}: no decoded frames during sampling")
+                        result["decode_errors"][path] = "no decoded frames during sampling"
 
             for path, decoder in active.items():
                 first = decoder.first_seconds
                 if decoder.proc.poll() is not None:
-                    result["errors"].append(f"{path}: decoder exited: {decoder.diagnostics()}")
+                    result["decode_errors"][path] = f"decoder exited: {decoder.diagnostics()}"
                 result["decoders"].append({
                     "path": path, "frames": decoder.frames, **publication[path],
                     "attach_to_first_frame_seconds": first,
@@ -238,11 +238,17 @@ def run_case(root, count, mode, args):
     except Exception as error:
         result["errors"].append(f"{type(error).__name__}: {error}")
     finally:
+        result["errors"].extend(f"{path}: {reason}" for path, reason in result["decode_errors"].items())
         if sampler:
             sampler.close()
             result["process_samples"] = sampler.samples
             result["processes"] = summarize_samples(sampler.samples)
             result["errors"].extend(sampler.errors)
+            steady = [s for s in sampler.samples if s["phase"] == "steady"]
+            expected = {"backend": 1, "mediamtx": 1, "ffmpeg": count}
+            if not any(all(row[name]["processes"] == n for name, n in expected.items())
+                       for row in steady):
+                result["errors"].append("No complete steady-state process sample")
         try:
             server.close()
         except (AssertionError, OSError, subprocess.SubprocessError) as error:
@@ -260,12 +266,12 @@ def write_report(output, report):
 
     lines = [
         "# StreamLab local benchmark", "",
-        f"Host: {report['system']} ({report['logical_cpus']} logical CPUs).",
-        f"Steady collection window: {report['steady_seconds']} seconds per case.", "",
+        f"Measured on {report['system']} ({report['logical_cpus']} logical CPUs).",
+        f"Collected steady measurements for {report['steady_seconds']} seconds per case.", "",
         "| Mode | Streams | Decoded | Ready p95 s | First frame p95 s | Attach p95 s | "
         "Steady mean CPU % | Steady peak RSS MiB | In Mbps | Out Mbps | Errors | Restarts | "
-        "Shutdown clean |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "Decode failures | Stop s | Shutdown clean |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for case in report["cases"]:
         steady = case.get("processes", {}).get("steady", {}).get("total", {})
@@ -281,6 +287,7 @@ def write_report(output, report):
             number(network["inbound_bits_per_second"] / 1e6 if network else None),
             number(network["outbound_bits_per_second"] / 1e6 if network else None),
             len(case["errors"]), case["restart_total"],
+            len(case["decode_errors"]), number(case.get("stop_cleanup_seconds")),
             "yes" if (case["shutdown_cleanup"] or {}).get("ok") else "no",
         ]
         lines.append("| " + " | ".join(map(str, values)) + " |")
@@ -327,7 +334,8 @@ def main():
             case = run_case(root, count, mode, args)
             report["cases"].append(case)
             write_report(args.output, report)
-            print(f"  decoded {len(case['decoders'])}/{count}, "
+            decoded = sum(row["frames"] > 0 for row in case["decoders"])
+            print(f"  decoded {decoded}/{count}, "
                   f"{len(case['errors'])} errors, {case['restart_total']} restarts", flush=True)
     print(f"Reports written to {args.output} and {args.output.with_suffix('.md')}")
     return any(case["errors"] or case["restart_total"] for case in report["cases"])
