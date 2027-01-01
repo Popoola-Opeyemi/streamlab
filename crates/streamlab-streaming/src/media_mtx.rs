@@ -244,11 +244,11 @@ fn configuration(rtsp: SocketAddr, control: SocketAddr, hls: Option<SocketAddr>)
         "hls": hls.is_some(),
         "hlsAddress": hls.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8888))).to_string(),
         "hlsAlwaysRemux": false,
-        "hlsVariant": "lowLatency",
+        "hlsVariant": "mpegts",
         "hlsMuxerCloseAfter": "10s",
         "authInternalUsers": [
             {"user": "any", "ips": ["127.0.0.0/8", "::1"], "permissions": [
-                {"action": "api"}, {"action": "publish"}
+                {"action": "api"}, {"action": "publish"}, {"action": "read"}
             ]},
             {"user": "any", "permissions": [{"action": "read"}]}
         ],

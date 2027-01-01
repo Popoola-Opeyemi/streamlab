@@ -33,28 +33,34 @@ pub(crate) async fn get(
     }
     state.store.get(id).await?;
 
-    let mut upstream = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/{camera}/{resource}"))
-        .map_err(ApiError::internal)?;
-    upstream.set_query(uri.query());
-    let mut request = state.hls.request(method, upstream);
-    for name in [
-        header::RANGE,
-        header::IF_RANGE,
-        header::IF_NONE_MATCH,
-        header::IF_MODIFIED_SINCE,
-    ] {
-        if let Some(value) = headers.get(&name) {
-            request = request.header(name, value.clone());
+    let mut upstream_url =
+        reqwest::Url::parse(&format!("http://127.0.0.1:{port}/{camera}/{resource}"))
+            .map_err(ApiError::internal)?;
+    upstream_url.set_query(uri.query());
+    let mut upstream =
+        send_hls(&state.hls, method.clone(), upstream_url, &headers, &camera).await?;
+    if upstream.status().is_redirection() {
+        if let Some(location) = upstream
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+        {
+            let prefix = format!("/{camera}/");
+            if let Some(rest) = location.strip_prefix(&prefix) {
+                let (next_resource, next_query) = rest
+                    .split_once('?')
+                    .map_or((rest, None), |(path, query)| (path, Some(query)));
+                if valid_resource(next_resource) {
+                    let mut next_url = reqwest::Url::parse(&format!(
+                        "http://127.0.0.1:{port}/{camera}/{next_resource}"
+                    ))
+                    .map_err(ApiError::internal)?;
+                    next_url.set_query(next_query);
+                    upstream = send_hls(&state.hls, method, next_url, &headers, &camera).await?;
+                }
+            }
         }
     }
-    let upstream = request.send().await.map_err(|error| {
-        tracing::debug!(%error, %camera, "HLS request failed");
-        ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "preview_unavailable",
-            "The HLS preview server is unavailable",
-        )
-    })?;
     let status = upstream.status();
     if status == StatusCode::NOT_FOUND {
         return Err(ApiError::new(
@@ -78,7 +84,7 @@ pub(crate) async fn get(
         return Ok(response);
     }
     if !status.is_success() && status != StatusCode::NOT_MODIFIED {
-        tracing::debug!(%status, %camera, "HLS upstream returned an error");
+        tracing::debug!(%status, %camera, %resource, "HLS upstream returned an error");
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "preview_unavailable",
@@ -106,6 +112,34 @@ pub(crate) async fn get(
 }
 
 use axum::response::IntoResponse;
+
+async fn send_hls(
+    client: &reqwest::Client,
+    method: Method,
+    url: reqwest::Url,
+    headers: &HeaderMap,
+    camera: &str,
+) -> ApiResult<reqwest::Response> {
+    let mut request = client.request(method, url);
+    for name in [
+        header::RANGE,
+        header::IF_RANGE,
+        header::IF_NONE_MATCH,
+        header::IF_MODIFIED_SINCE,
+    ] {
+        if let Some(value) = headers.get(&name) {
+            request = request.header(name, value.clone());
+        }
+    }
+    request.send().await.map_err(|error| {
+        tracing::debug!(%error, %camera, "HLS request failed");
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "preview_unavailable",
+            "The HLS preview server is unavailable",
+        )
+    })
+}
 
 fn valid_resource(resource: &str) -> bool {
     resource.len() <= 255

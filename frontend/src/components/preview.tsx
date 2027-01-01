@@ -39,17 +39,10 @@ export function Preview({ url }: { url: string }) {
     setMessage("");
     setLoading(true);
 
-    if (player.canPlayType("application/vnd.apple.mpegurl")) {
-      detach = resetPlayer;
-      player.src = url;
-    } else {
-      void import("hls.js").then(({ default: Hls }) => {
-        if (disposed) return;
-        if (!Hls.isSupported()) {
-          fail("This browser does not support HLS playback.");
-          return;
-        }
-        const hls = new Hls();
+    void import("hls.js").then(({ default: Hls }) => {
+      if (disposed) return;
+      if (Hls.isSupported()) {
+        const hls = new Hls({ lowLatencyMode: false });
         detach = () => {
           hls.destroy();
           resetPlayer();
@@ -59,8 +52,15 @@ export function Preview({ url }: { url: string }) {
         });
         hls.loadSource(url);
         hls.attachMedia(player);
-      }).catch(() => fail("Could not load the HLS player."));
-    }
+        return;
+      }
+      if (player.canPlayType("application/vnd.apple.mpegurl")) {
+        detach = resetPlayer;
+        player.src = url;
+        return;
+      }
+      fail("This browser does not support HLS playback.");
+    }).catch(() => fail("Could not load the HLS player."));
 
     return () => {
       disposed = true;
