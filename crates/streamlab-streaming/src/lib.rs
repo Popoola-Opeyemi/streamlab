@@ -140,6 +140,7 @@ impl StreamingEngine for Engine {
         let Some(entry) = lifecycle.paths.get_mut(path) else {
             return Ok(());
         };
+        let retry_cleanup = entry.task.is_none();
         let result = entry.cancel_and_wait().await;
         // Keep the entry until removal finishes so a concurrent start cannot
         // accidentally inherit a path configuration from the old generation.
@@ -147,7 +148,7 @@ impl StreamingEngine for Engine {
             Some(media) => media.try_wait()?.is_some(),
             None => true,
         };
-        if result.is_err() && !media_exited {
+        if (retry_cleanup || result.is_err()) && !media_exited {
             self.settings.control.delete(path).await?;
         }
         lifecycle.paths.remove(path);

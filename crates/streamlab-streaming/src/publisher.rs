@@ -48,9 +48,6 @@ pub(crate) async fn run(
             status.error = Some(format!("{error:#}"));
             status.readers = 0;
         });
-        if let Err(error) = settings.control.delete(&spec.path).await {
-            tracing::warn!(path = %spec.path, %error, "could not disarm the failed publisher");
-        }
         if error.is::<ReapError>() {
             return Err(error);
         }
