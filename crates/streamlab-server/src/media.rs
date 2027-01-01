@@ -477,3 +477,27 @@ fn valid_source(name: &str) -> ApiResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_rates_are_finite_and_positive() {
+        assert!((frame_rate(Some("30000/1001")).unwrap() - 29.97003).abs() < 0.00001);
+        for rate in ["0/0", "1/0", "-1/1", "NaN/1", "1", "0/1"] {
+            assert_eq!(frame_rate(Some(rate)), None);
+        }
+    }
+
+    #[test]
+    fn source_extensions_and_display_names_have_different_rules() {
+        for name in ["x.mp4", "x.MOV", "x.mkv", "x.avi", "x.webm"] {
+            assert!(valid_source(name).is_ok());
+        }
+        for name in ["a.mov.exe", "../a.mp4", "a\n.mp4", "display"] {
+            assert!(valid_source(name).is_err());
+        }
+        assert!(valid_filename("display").is_ok());
+    }
+}
