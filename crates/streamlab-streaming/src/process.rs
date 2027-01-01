@@ -104,3 +104,19 @@ async fn drain(mut pipe: impl AsyncRead + Unpin, log: Arc<Mutex<VecDeque<u8>>>) 
         log.extend(&chunk[..count]);
     }
 }
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retains_only_the_tail_even_without_newlines() {
+        let mut input = vec![b'x'; LOG_BYTES * 3];
+        input.extend_from_slice(b"last error");
+        let log = Arc::new(Mutex::new(VecDeque::new()));
+        drain(input.as_slice(), log.clone()).await;
+        let mut log = log.lock().unwrap();
+        assert_eq!(log.len(), LOG_BYTES);
+        assert!(log.make_contiguous().ends_with(b"last error"));
+    }
+}

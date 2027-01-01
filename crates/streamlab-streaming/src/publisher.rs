@@ -142,26 +142,8 @@ async fn publish(
     status: &Status,
     stable: &mut bool,
 ) -> Result<End> {
-    let mut command = Command::new(&settings.ffmpeg);
-    command
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-loglevel",
-            "warning",
-            "-re",
-            "-stream_loop",
-            "-1",
-            "-i",
-        ])
-        .arg(&media.input)
-        .args(["-map", "0:V:0", "-c:v", "copy"]);
-    if let Some(audio) = media.audio {
-        command.args(["-map", "0:a:0", "-c:a", audio]);
-    }
-    command
-        .args(["-f", "rtsp", "-rtsp_transport", "tcp"])
-        .arg(format!("rtsp://{}/{}", settings.publish, spec.path));
+    let url = format!("rtsp://{}/{}", settings.publish, spec.path);
+    let mut command = publisher_command(&settings.ffmpeg, media, &url);
     let mut child = Process::spawn(&mut command).context("could not start FFmpeg publisher")?;
 
     let started = Instant::now();
@@ -273,4 +255,32 @@ fn audio_encoder(spec: &StreamSpec) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+fn publisher_command(ffmpeg: &std::path::Path, media: &Media, url: &str) -> Command {
+    let mut command = Command::new(ffmpeg);
+    command
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "warning",
+            "-re",
+            "-stream_loop",
+            "-1",
+            "-fflags",
+            "+genpts",
+            "-i",
+        ])
+        .arg(&media.input)
+        .args(["-map", "0:V:0", "-c:v", "copy"]);
+    if let Some(audio) = media.audio {
+        command.args(["-map", "0:a:0", "-c:a", audio]);
+    } else {
+        command.arg("-an");
+    }
+    command
+        .args(["-f", "rtsp", "-rtsp_transport", "tcp"])
+        .arg(url);
+    command
 }
