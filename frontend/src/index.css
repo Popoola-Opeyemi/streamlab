@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--muted);
+  --color-accent-foreground: var(--foreground);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--primary);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-waiting: var(--waiting);
+}
+
+:root {
+  color-scheme: light;
+  --background: var(--color-neutral-50);
+  --foreground: var(--color-neutral-950);
+  --card: white;
+  --primary: var(--color-violet-700);
+  --primary-foreground: white;
+  --muted: var(--color-neutral-100);
+  --muted-foreground: var(--color-neutral-600);
+  --border: var(--color-neutral-200);
+  --destructive: var(--color-red-700);
+  --success: var(--color-emerald-700);
+  --waiting: var(--color-amber-800);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: var(--color-neutral-950);
+  --foreground: var(--color-neutral-100);
+  --card: var(--color-neutral-900);
+  --primary: var(--color-violet-300);
+  --primary-foreground: var(--color-violet-950);
+  --muted: var(--color-neutral-800);
+  --muted-foreground: var(--color-neutral-400);
+  --border: var(--color-neutral-800);
+  --destructive: var(--color-red-400);
+  --success: var(--color-emerald-400);
+  --waiting: var(--color-amber-300);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply m-0 bg-background font-sans text-foreground antialiased;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .field-select {
+    @apply h-9 rounded-md border border-input bg-card px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50;
+  }
+
+  .stream-state[data-state="streaming"] {
+    @apply border-success/25 bg-success/10 text-success;
+  }
+
+  .stream-state[data-state="waiting_for_clients"],
+  .stream-state[data-state="starting"],
+  .stream-state[data-state="stopping"] {
+    @apply border-waiting/25 bg-waiting/10 text-waiting;
+  }
+
+  .stream-state[data-state="error"] {
+    @apply border-destructive/25 bg-destructive/10 text-destructive;
+  }
+}
