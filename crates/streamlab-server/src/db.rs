@@ -1,99 +1,180 @@
-use super::*;
-use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::sync::Mutex;
+use crate::errors::{ApiError, ApiResult};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::{
+    net::IpAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use streamlab_core::{PublishMode, VideoMetadata};
-use tempfile::TempPath;
 
-pub(crate) struct Database(Mutex<Connection>);
+#[derive(Clone)]
+pub(crate) struct Store(Arc<Mutex<Connection>>);
 
-pub(crate) struct Camera {
+pub(crate) struct Record {
     pub id: i64,
     pub filename: String,
     pub camera_name: String,
-    pub thumbnail: PathBuf,
-    pub spec: StreamSpec,
+    pub media_key: String,
+    pub thumbnail: String,
+    pub metadata: VideoMetadata,
+    pub mode: PublishMode,
+    pub path: String,
+    pub compatibility_conversion: bool,
+    pub convert_audio: bool,
 }
 
-impl Camera {
-    fn read(row: &Row<'_>, root: &std::path::Path) -> rusqlite::Result<Self> {
+impl Record {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             id: row.get("id")?,
             filename: row.get("filename")?,
             camera_name: row.get("camera_name")?,
-            thumbnail: root.join("thumbnails").join(row.get::<_, String>("thumbnail_path")?),
-            spec: StreamSpec {
-                input: root.join("videos").join(row.get::<_,String>("stored_filename")?),
-                path: row.get("path")?,
-                metadata: VideoMetadata {
-                    duration_seconds: row.get("duration_seconds")?,
-                    width: row.get("width")?, height: row.get("height")?,
-                    fps: row.get("fps")?, video_codec: row.get("video_codec")?,
-                    audio_codec: row.get("audio_codec")?, size_bytes: row.get("size_bytes")?,
-                },
-                mode: if row.get::<_,String>("mode")? == "continuous" { PublishMode::Continuous } else { PublishMode::OnDemand },
-                compatibility_conversion: row.get("compatibility_conversion")?,
-                convert_audio: row.get("convert_audio")?,
-            }
+            media_key: row.get("stored_filename")?,
+            thumbnail: row.get("thumbnail_path")?,
+            path: row.get("path")?,
+            metadata: VideoMetadata {
+                duration_seconds: row.get("duration_seconds")?,
+                width: row.get("width")?,
+                height: row.get("height")?,
+                fps: row.get("fps")?,
+                video_codec: row.get("video_codec")?,
+                audio_codec: row.get("audio_codec")?,
+                size_bytes: row.get("size_bytes")?,
+            },
+            mode: if row.get::<_, String>("mode")? == "continuous" {
+                PublishMode::Continuous
+            } else {
+                PublishMode::OnDemand
+            },
+            compatibility_conversion: row.get("compatibility_conversion")?,
+            convert_audio: row.get("convert_audio")?,
         })
     }
 }
 
-impl Database {
-    pub async fn open(root: PathBuf) -> anyhow::Result<Self> {
+impl Store {
+    pub async fn open(path: &Path) -> anyhow::Result<Self> {
+        let path = path.to_owned();
         tokio::task::spawn_blocking(move || -> anyhow::Result<Self> {
-            let conn = Connection::open(root.join("streamlab.db"))?;
-            if conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i64>(0))? == 0 {
-                conn.execute_batch(include_str!("schema.sql"))?;
+            let conn = Connection::open(path)?;
+            match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? {
+                0 => conn.execute_batch(include_str!("schema.sql"))?,
+                1 => (),
+                v => anyhow::bail!("Unsupported database version {v}"),
             }
-            Ok(Self(Mutex::new(conn)))
-        }).await?
+            Ok(Self(Arc::new(Mutex::new(conn))))
+        })
+        .await?
     }
-}
 
-impl AppState {
-    pub(crate) async fn db<T: Send + 'static>(&self, op: impl FnOnce(&Connection) -> rusqlite::Result<T> + Send + 'static) -> Result<T> {
-        let state = self.clone();
+    async fn run<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    ) -> ApiResult<T> {
+        let db = self.0.clone();
         tokio::task::spawn_blocking(move || {
-            let conn = state.db.0.lock().expect("SQLite mutex poisoned");
-            op(&conn)
-        }).await.map_err(Error::internal)?.map_err(Error::internal)
+            let mut conn = db.lock().map_err(ApiError::internal)?;
+            op(&mut conn).map_err(ApiError::internal)
+        })
+        .await
+        .map_err(ApiError::internal)?
     }
 
-    pub(crate) async fn cameras(&self) -> Result<Vec<Camera>> {
-        let root = self.config.engine.data_dir.clone();
-        self.db(move |conn| {
+    pub async fn list(&self) -> ApiResult<Vec<Record>> {
+        self.run(|conn| {
             let mut stmt = conn.prepare("SELECT * FROM videos ORDER BY id")?;
-            let rows = stmt.query_map([], |r| Camera::read(r,&root))?;
+            let rows = stmt.query_map([], Record::read)?;
             rows.collect()
-        }).await
+        })
+        .await
     }
 
-    pub(crate) async fn camera(&self,id:i64) -> Result<Camera> {
-        let root = self.config.engine.data_dir.clone();
-        self.db(move |conn| conn.query_row("SELECT * FROM videos WHERE id=?",[id],|r| Camera::read(r,&root)).optional()).await?.ok_or_else(Error::missing)
+    pub async fn get(&self, id: i64) -> ApiResult<Record> {
+        self.run(move |conn| {
+            conn.query_row("SELECT * FROM videos WHERE id=?", [id], Record::read)
+                .optional()
+        })
+        .await?
+        .ok_or_else(ApiError::not_found)
     }
 
-    pub(crate) async fn insert(&self, filename:String, source:TempPath, thumb:TempPath, m:VideoMetadata) -> Result<Camera> {
-        let root = self.config.engine.data_dir.clone();
-        // Keep both cleanup guards inside the blocking operation even if HTTP disconnects.
-        self.db(move |conn| {
-            let stored = source.file_name().unwrap().to_string_lossy();
-            let jpeg = thumb.file_name().unwrap().to_string_lossy();
-            let name = std::path::Path::new(&filename).file_stem().unwrap_or_default().to_string_lossy();
-            let camera = conn.query_row("INSERT INTO videos
+    pub async fn insert(
+        &self,
+        key: String,
+        filename: String,
+        m: VideoMetadata,
+    ) -> ApiResult<Record> {
+        self.run(move |conn| {
+            let name = Path::new(&filename).file_stem().unwrap_or_default().to_string_lossy();
+            conn.query_row("INSERT INTO videos
                 (filename,camera_name,stored_filename,thumbnail_path,duration_seconds,width,height,fps,video_codec,audio_codec,size_bytes)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING *",
-                params![filename,name.as_ref(),stored.as_ref(),jpeg.as_ref(),m.duration_seconds,m.width,m.height,m.fps,m.video_codec,m.audio_codec,m.size_bytes],
-                |r| Camera::read(r,&root))?;
-            source.keep().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            thumb.keep().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            Ok(camera)
+                params![filename,name.as_ref(),key,format!("{key}.jpg"),m.duration_seconds,m.width,m.height,m.fps,m.video_codec,m.audio_codec,m.size_bytes],
+                Record::read)
         }).await
     }
 
-    pub(crate) async fn host(&self) -> Result<String> {
-        let bind = self.config.engine.rtsp_host;
-        Ok(self.db(|conn| conn.query_row("SELECT advertised_host FROM settings", [], |r| r.get::<_,String>(0)).optional()).await?
-            .unwrap_or_else(|| if bind.is_unspecified() {"127.0.0.1".into()} else {bind.to_string()}))
+    pub async fn update(&self, record: Record, mode: PublishMode) -> ApiResult<Record> {
+        let mode = match mode {
+            PublishMode::Continuous => "continuous",
+            PublishMode::OnDemand => "on_demand",
+        };
+        self.run(move |conn| conn.query_row("UPDATE videos SET filename=?,camera_name=?,mode=?,compatibility_conversion=?,convert_audio=?,updated_at=CURRENT_TIMESTAMP WHERE id=? RETURNING *",
+                params![record.filename,record.camera_name,mode,record.compatibility_conversion,record.convert_audio,record.id], Record::read)).await
+    }
+
+    pub async fn delete(&self, record: &Record) -> ApiResult<()> {
+        let id = record.id;
+        self.run(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(
+                "INSERT INTO pending_deletions SELECT stored_filename FROM videos WHERE id=?",
+                [id],
+            )?;
+            tx.execute("DELETE FROM videos WHERE id=?", [id])?;
+            tx.commit()
+        })
+        .await
+    }
+
+    pub async fn pending_deletions(&self) -> ApiResult<Vec<String>> {
+        self.run(|conn| {
+            let mut stmt = conn.prepare("SELECT media_key FROM pending_deletions")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect()
+        })
+        .await
+    }
+
+    pub async fn finish_deletion(&self, key: &str) -> ApiResult<()> {
+        let key = key.to_owned();
+        self.run(move |conn| {
+            conn.execute("DELETE FROM pending_deletions WHERE media_key=?", [key])
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn advertised_host(&self) -> ApiResult<Option<IpAddr>> {
+        self.run(|conn| {
+            conn.query_row("SELECT advertised_host FROM settings", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+        })
+        .await?
+        .map(|host| host.parse().map_err(ApiError::internal))
+        .transpose()
+    }
+
+    pub async fn set_advertised_host(&self, host: IpAddr) -> ApiResult<()> {
+        self.run(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings VALUES (1,?)",
+                [host.to_string()],
+            )
+        })
+        .await?;
+        Ok(())
     }
 }
