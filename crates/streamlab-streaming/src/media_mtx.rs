@@ -22,9 +22,32 @@ pub(crate) struct Control {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PathStatus {
+    #[serde(default)]
+    pub ready: Option<bool>,
+    #[serde(default)]
     pub online: bool,
-    pub reader_count: u32,
-    pub inbound_bytes: u64,
+    #[serde(default)]
+    readers: Option<Vec<serde::de::IgnoredAny>>,
+    #[serde(default)]
+    reader_count: u32,
+    pub inbound_bytes: Option<u64>,
+    bytes_received: Option<u64>,
+}
+
+impl PathStatus {
+    pub fn streaming(&self) -> bool {
+        self.ready.unwrap_or(self.online)
+    }
+
+    pub fn readers(&self) -> u32 {
+        self.readers
+            .as_ref()
+            .map_or(self.reader_count, |r| r.len() as u32)
+    }
+
+    pub fn bytes(&self) -> Option<u64> {
+        self.inbound_bytes.or(self.bytes_received)
+    }
 }
 
 impl Control {
@@ -65,31 +88,11 @@ impl Control {
                     .with_context(|| format!("MediaMTX cannot listen on {address}"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let settings = json!({
-            "logLevel": "warn",
-            "logDestinations": ["stdout"],
-            "api": true,
-            "apiAddress": control.to_string(),
-            "rtsp": true,
-            "rtspAddress": rtsp.to_string(),
-            "rtspTransports": ["tcp"],
-            "rtmp": false,
-            "webrtc": false,
-            "srt": false,
-            "moq": false,
-            "hls": hls.is_some(),
-            "hlsAddress": hls.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8888))).to_string(),
-            "hlsAlwaysRemux": false,
-            "hlsMuxerCloseAfter": "10s",
-            "authInternalUsers": [
-                {"user": "any", "ips": ["127.0.0.0/8", "::1"], "permissions": [
-                    {"action": "api"}, {"action": "publish"}
-                ]},
-                {"user": "any", "permissions": [{"action": "read"}]}
-            ],
-            "paths": {}
-        });
-        let file = dir.join("mediamtx.yml");
+        let settings = configuration(rtsp, control, hls);
+        let file = dir
+            .parent()
+            .context("missing runtime root")?
+            .join("mediamtx.yml");
         fs::write(&file, serde_json::to_vec_pretty(&settings)?).await?;
         #[cfg(unix)]
         fs::write(
@@ -151,7 +154,7 @@ impl Control {
 
     pub(crate) async fn healthy(&self) -> bool {
         self.client
-            .get(format!("{}/v3/info", self.base))
+            .get(format!("{}/v3/paths/list", self.base))
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -163,7 +166,8 @@ impl Control {
         if let Some(hook) = hook {
             settings["runOnDemand"] = Value::String(hook);
             settings["runOnDemandStartTimeout"] = json!("30s");
-            settings["runOnDemandCloseAfter"] = json!("5s");
+            settings["runOnDemandRestart"] = json!(true);
+            settings["runOnDemandCloseAfter"] = json!("10s");
         }
         self.request(
             Method::POST,
@@ -218,5 +222,62 @@ impl Control {
             .send()
             .await
             .with_context(|| format!("MediaMTX Control API request failed for {endpoint}"))
+    }
+}
+
+fn configuration(rtsp: SocketAddr, control: SocketAddr, hls: Option<SocketAddr>) -> Value {
+    json!({
+        "logLevel": "warn",
+        "logDestinations": ["stdout"],
+        "api": true,
+        "apiAddress": control.to_string(),
+        "rtsp": true,
+        "rtspAddress": rtsp.to_string(),
+        "rtspTransports": ["tcp", "udp"],
+        "rtmp": false,
+        "webrtc": false,
+        "srt": false,
+        "moq": false,
+        "hls": hls.is_some(),
+        "hlsAddress": hls.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8888))).to_string(),
+        "hlsAlwaysRemux": false,
+        "hlsVariant": "lowLatency",
+        "hlsMuxerCloseAfter": "10s",
+        "authInternalUsers": [
+            {"user": "any", "ips": ["127.0.0.0/8", "::1"], "permissions": [
+                {"action": "api"}, {"action": "publish"}
+            ]},
+            {"user": "any", "permissions": [{"action": "read"}]}
+        ],
+        "paths": {"all_others": {}}
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_allows_dynamic_paths_and_loopback_preview() {
+        let addr = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let config = configuration(addr(8554), addr(9997), Some(addr(8888)));
+        assert_eq!(config["apiAddress"], "127.0.0.1:9997");
+        assert_eq!(config["rtspAddress"], "127.0.0.1:8554");
+        assert_eq!(config["rtspTransports"], json!(["tcp", "udp"]));
+        assert_eq!(config["paths"]["all_others"], json!({}));
+        assert_eq!(config["hlsAddress"], "127.0.0.1:8888");
+        assert_eq!(configuration(addr(8554), addr(9997), None)["hls"], false);
+    }
+
+    #[test]
+    fn ready_is_independent_of_reader_count() {
+        for (ready, readers) in [(true, 0), (true, 2), (false, 0)] {
+            let observed: PathStatus = serde_json::from_value(json!({
+                "ready": ready, "readers": vec![json!({}); readers]
+            }))
+            .unwrap();
+            assert_eq!(observed.streaming(), ready);
+            assert_eq!(observed.readers(), readers as u32);
+        }
     }
 }

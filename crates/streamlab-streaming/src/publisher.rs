@@ -167,7 +167,7 @@ async fn publish(
     let started = Instant::now();
     let mut online_since = None;
     let mut last_packet = Instant::now();
-    let mut bytes = 0;
+    let mut bytes = None;
     let mut tick = time::interval(POLL);
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let completed = async {
@@ -186,16 +186,16 @@ async fn publish(
 
             let path = settings.control.path(&spec.path).await;
             match path {
-                Ok(Some(observed)) if observed.online => {
+                Ok(Some(observed)) if observed.streaming() => {
                     let since = online_since.get_or_insert_with(Instant::now);
                     *stable = since.elapsed() >= STABLE_TIME;
-                    if observed.inbound_bytes != bytes {
-                        bytes = observed.inbound_bytes;
+                    if observed.bytes().is_none() || observed.bytes() != bytes {
+                        bytes = observed.bytes();
                         last_packet = Instant::now();
                     }
                     update(status, |status| {
                         status.state = StreamState::Streaming;
-                        status.readers = observed.reader_count;
+                        status.readers = observed.readers();
                         status.error = None;
                     });
                     if last_packet.elapsed() >= STALL_TIMEOUT {

@@ -47,6 +47,17 @@ impl Process {
 
     pub(crate) async fn stop(&mut self) -> io::Result<()> {
         if self.try_wait()?.is_none() {
+            #[cfg(unix)]
+            if let Some(pid) = self.child.id() {
+                // The unreaped child still owns this PID.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+                if let Ok(exit) = time::timeout(Duration::from_secs(2), self.wait()).await {
+                    exit?;
+                    return Ok(());
+                }
+            }
             self.child.start_kill()?;
             time::timeout(Duration::from_secs(3), self.wait()).await??;
         }
