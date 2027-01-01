@@ -1,0 +1,22 @@
+services:
+  streamlab:
+    build:
+      context: .
+      args:
+        MEDIAMTX_VERSION: ${MEDIAMTX_VERSION:-1.23.0}
+    init: true
+    stop_grace_period: 30s
+    ports:
+      - "127.0.0.1:${STREAMLAB_PUBLISH_HTTP_PORT:-8080}:8080"
+      - "${STREAMLAB_PUBLISH_RTSP_IP:-127.0.0.1}:${STREAMLAB_PUBLISH_RTSP_PORT:-8554}:8554/tcp"
+    volumes:
+      - streamlab-data:/var/lib/streamlab
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/health | tr -d '[:space:]' | grep -q '"rtsp_healthy":true'"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  streamlab-data:
